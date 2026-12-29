@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Poetry build output
+dist/
+build/
+
+# Local data / outputs
+*.local.jsonl
+reflow_output*.jsonl

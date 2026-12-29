@@ -1,0 +1,181 @@
+"""Command-line interface for the autonomous-driving multimodal retrieval demo."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from . import __version__
+from .config import Settings
+from .embedder import HashingEmbedder
+from .memory_store import InMemoryScenarioStore
+from .milvus_store import MilvusScenarioStore, MilvusStoreConfig
+from .mining import CornerCaseMiner
+from .models import ScenarioRecord
+from .pipeline import ScenarioIndexer, ScenarioRetriever
+
+
+def _add_milvus_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--uri", default=None, help="override AD_MILVUS_URI")
+    parser.add_argument("--collection", default=None, help="override AD_MILVUS_COLLECTION")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ad-milvus",
+        description="Milvus-powered multimodal scenario retrieval for autonomous driving.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("version", help="print package version")
+
+    search = subparsers.add_parser("search", help="semantic + structured scenario search")
+    search.add_argument("--query", required=True, help="natural-language scenario description")
+    search.add_argument("--top-k", type=int, default=None)
+    search.add_argument("--mode", choices=["hybrid", "text", "image"], default="hybrid")
+    search.add_argument("--data", default=None, help="JSONL manifest; runs fully in memory without Milvus")
+    search.add_argument("--json-output", default=None, help="optional path to write JSON result")
+    _add_milvus_options(search)
+
+    mine = subparsers.add_parser("mine", help="mine rare / risky corner cases and export reflow manifest")
+    mine.add_argument("--top-n", type=int, default=10)
+    mine.add_argument("--min-risk", type=float, default=0.0)
+    mine.add_argument("--data", default=None, help="JSONL manifest; runs fully in memory without Milvus")
+    mine.add_argument("--output", default=None, help="optional reflow JSONL output path")
+    _add_milvus_options(mine)
+
+    ingest = subparsers.add_parser("ingest", help="encode a JSONL manifest into Milvus")
+    ingest.add_argument("--data", required=True, help="JSONL manifest to ingest")
+    _add_milvus_options(ingest)
+    return parser
+
+
+def _milvus_config(args: argparse.Namespace, settings: Settings) -> MilvusStoreConfig:
+    return MilvusStoreConfig(
+        uri=args.uri or settings.milvus_uri,
+        token=settings.milvus_token,
+        collection_name=args.collection or settings.collection_name,
+        dim=settings.embedding_dim,
+    )
+
+
+def _build_store(args: argparse.Namespace, settings: Settings):
+    embedder = HashingEmbedder(settings.embedding_dim)
+    data_path = getattr(args, "data", None)
+    if data_path:
+        records = ScenarioRecord.from_jsonl(data_path)
+        store = InMemoryScenarioStore()
+        ScenarioIndexer(store, embedder).index(records)
+        return store, embedder
+    return MilvusScenarioStore(_milvus_config(args, settings)), embedder
+
+
+def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
+    store, embedder = _build_store(args, settings)
+    retriever = ScenarioRetriever(store, embedder)
+    result = retriever.search(
+        args.query,
+        top_k=args.top_k or settings.default_top_k,
+        mode=args.mode,
+    )
+    payload = {
+        "query": args.query,
+        "matched_keywords": list(result.parsed.matched_keywords),
+        "milvus_filter": result.parsed.filters.to_expr(),
+        "hits": [
+            {
+                "rank": rank,
+                "record_id": hit.record_id,
+                "clip_id": hit.record.clip_id,
+                "frame_ts": hit.record.frame_ts,
+                "score": round(hit.score, 6),
+                "caption": hit.record.caption,
+                "weather": hit.record.weather,
+                "road_type": hit.record.road_type,
+                "time_of_day": hit.record.time_of_day,
+                "tags": list(hit.record.tags),
+                "image_uri": hit.record.image_uri,
+            }
+            for rank, hit in enumerate(result.hits, start=1)
+        ],
+    }
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+    if args.json_output:
+        Path(args.json_output).write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _cmd_mine(args: argparse.Namespace, settings: Settings) -> int:
+    store, _ = _build_store(args, settings)
+    miner = CornerCaseMiner(store)
+    cases = miner.mine(top_n=args.top_n, min_risk_score=args.min_risk)
+    written = 0
+    if args.output:
+        written = miner.export_reflow(cases, args.output)
+    payload = {
+        "scanned_records": store.count(),
+        "returned": len(cases),
+        "reflow_output": args.output,
+        "reflow_written": written,
+        "cases": [
+            {
+                "record_id": case.record.record_id,
+                "clip_id": case.record.clip_id,
+                "frame_ts": case.record.frame_ts,
+                "score": case.score,
+                "caption": case.record.caption,
+                "weather": case.record.weather,
+                "road_type": case.record.road_type,
+                "time_of_day": case.record.time_of_day,
+                "risk_score": case.record.risk_score,
+                "tags": list(case.record.tags),
+                "reasons": list(case.reasons),
+            }
+            for case in cases
+        ],
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
+    records = ScenarioRecord.from_jsonl(args.data)
+    embedder = HashingEmbedder(settings.embedding_dim)
+    store = MilvusScenarioStore(_milvus_config(args, settings))
+    count = ScenarioIndexer(store, embedder).index(records)
+    payload = {
+        "ingested": count,
+        "collection": store.collection_name,
+        "uri": store.config.uri,
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "version":
+            print(f"ad-milvus {__version__}")
+            return 0
+        settings = Settings.from_env()
+        if args.command == "search":
+            return _cmd_search(args, settings)
+        if args.command == "mine":
+            return _cmd_mine(args, settings)
+        if args.command == "ingest":
+            return _cmd_ingest(args, settings)
+        parser.error(f"unknown command: {args.command}")
+        return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

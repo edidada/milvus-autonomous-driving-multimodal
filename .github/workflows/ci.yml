@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.5.3
+
+      - name: Install dependencies
+        run: poetry install --no-interaction
+
+      - name: Build sdist and wheel (poetry build)
+        run: poetry build
+
+      - name: Run tests without Milvus server
+        run: poetry run pytest
+
+      - name: Verify built wheel
+        run: |
+          poetry run pip install --no-deps --force-reinstall dist/*.whl
+          poetry run ad-milvus version
+          poetry run ad-milvus search --query "雨夜隧道口的施工区" --data data/sample_scenarios.jsonl --top-k 3
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
