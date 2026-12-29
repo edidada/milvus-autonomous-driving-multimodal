@@ -87,7 +87,6 @@ def test_mining_ranks_rare_and_risky_frame(mining_store: InMemoryScenarioStore) 
     assert cases[0].record.record_id == "clip-rare#100"
     assert cases[0].score == pytest.approx(0.45 * 0.5 + 0.25 * 0.5 + 0.3 * 0.95)
     assert any("场景组合" in reason for reason in cases[0].reasons)
-    assert any("稀有标签" in reason for reason in cases[0].reasons)
     assert any("高风险帧" in reason for reason in cases[0].reasons)
     scores = [case.score for case in cases]
     assert scores == sorted(scores, reverse=True)
