@@ -4,7 +4,8 @@ import math
 
 import pytest
 
-from ad_milvus import HashingEmbedder, ScenarioRecord
+from ad_milvus import HashingEmbedder, ScenarioRecord, SiglipEmbedder
+from ad_milvus.embedder import DEFAULT_SIGLIP_DIM, DEFAULT_SIGLIP_MODEL
 from ad_milvus.memory_store import cosine_similarity
 
 
@@ -51,3 +52,45 @@ def test_encode_scene_includes_metadata() -> None:
 def test_invalid_dim() -> None:
     with pytest.raises(ValueError):
         HashingEmbedder(dim=0)
+
+
+def test_siglip_embedder_constructs_without_heavy_imports() -> None:
+    embedder = SiglipEmbedder()
+    assert embedder.model_name == DEFAULT_SIGLIP_MODEL
+    assert embedder.dim == DEFAULT_SIGLIP_DIM == 768
+    custom = SiglipEmbedder(model_name="org/model", dim=512)
+    assert custom.model_name == "org/model"
+    assert custom.dim == 512
+
+
+def test_siglip_embedder_validates_arguments() -> None:
+    with pytest.raises(ValueError):
+        SiglipEmbedder(dim=0)
+    with pytest.raises(ValueError):
+        SiglipEmbedder(model_name="  ")
+
+
+def test_siglip_embedder_resolves_local_image_path(tmp_path) -> None:
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    image = image_dir / "frame.jpg"
+    image.write_bytes(b"fake")
+    record = ScenarioRecord(
+        clip_id="clip-1",
+        frame_ts=0,
+        image_uri="bdd100k/images/10k/val/frame.jpg",
+        caption="test",
+    )
+    embedder = SiglipEmbedder(image_root=tmp_path)
+    assert embedder.resolve_image_path(record) == image
+    with pytest.raises(FileNotFoundError):
+        SiglipEmbedder().resolve_image_path(record)
+    with pytest.raises(ValueError):
+        embedder.resolve_image_path(
+            ScenarioRecord(
+                clip_id="clip-2",
+                frame_ts=0,
+                image_uri="s3://bucket/frame.jpg",
+                caption="test",
+            )
+        )

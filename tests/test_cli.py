@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from ad_milvus import __version__
 from ad_milvus.cli import main
 from ad_milvus.config import Settings
@@ -94,6 +96,26 @@ def test_settings_from_env() -> None:
     assert custom.collection_name == "driving_scenarios"
     assert custom.embedding_dim == 128
     assert custom.default_top_k == 8
+
+
+def test_settings_siglip_embedder_defaults() -> None:
+    settings = Settings.from_env({"AD_EMBEDDER": "siglip"})
+    assert settings.embedder == "siglip"
+    assert settings.embedding_dim == 768
+    assert settings.siglip_model == "google/siglip2-base-patch16-224"
+    custom = Settings.from_env(
+        {
+            "AD_EMBEDDER": "siglip",
+            "AD_SIGLIP_MODEL": "google/siglip-base-patch16-224",
+            "AD_MILVUS_DIM": "512",
+            "AD_IMAGE_ROOT": "/data/images",
+        }
+    )
+    assert custom.siglip_model == "google/siglip-base-patch16-224"
+    assert custom.embedding_dim == 512
+    assert custom.image_root == "/data/images"
+    with pytest.raises(ValueError):
+        Settings.from_env({"AD_EMBEDDER": "clip"})
 
 
 def test_settings_rejects_invalid_values() -> None:

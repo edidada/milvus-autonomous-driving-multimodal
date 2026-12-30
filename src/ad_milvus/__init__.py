@@ -1,6 +1,6 @@
 """Milvus-powered multimodal scenario retrieval for autonomous driving."""
 
-from .embedder import Embedder, HashingEmbedder
+from .embedder import DEFAULT_SIGLIP_MODEL, Embedder, HashingEmbedder, SiglipEmbedder
 from .filters import ScenarioFilter
 from .memory_store import InMemoryScenarioStore
 from .milvus_store import MilvusScenarioStore, MilvusStoreConfig
@@ -15,6 +15,7 @@ __version__ = "0.1.0"
 __all__ = [
     "CornerCase",
     "CornerCaseMiner",
+    "DEFAULT_SIGLIP_MODEL",
     "EmbeddedScenario",
     "Embedder",
     "HashingEmbedder",
@@ -29,6 +30,7 @@ __all__ = [
     "ScenarioStore",
     "SearchHit",
     "SearchResult",
+    "SiglipEmbedder",
     "__version__",
     "parse_query",
 ]

@@ -1,0 +1,113 @@
+name: SigLIP BDD100K Smoke
+
+on:
+  push:
+    paths:
+      - "src/ad_milvus/embedder.py"
+      - "src/ad_milvus/config.py"
+      - "src/ad_milvus/cli.py"
+      - "src/ad_milvus/models.py"
+      - "tests/test_embedder.py"
+      - "tests/test_cli.py"
+      - "pyproject.toml"
+      - "poetry.lock"
+      - ".github/workflows/siglip.yml"
+  pull_request:
+    paths:
+      - "src/ad_milvus/embedder.py"
+      - "src/ad_milvus/config.py"
+      - "src/ad_milvus/cli.py"
+      - "src/ad_milvus/models.py"
+      - "tests/test_embedder.py"
+      - "tests/test_cli.py"
+      - "pyproject.toml"
+      - "poetry.lock"
+      - ".github/workflows/siglip.yml"
+  workflow_dispatch:
+
+jobs:
+  siglip-bdd100k:
+    runs-on: ubuntu-latest
+    env:
+      AD_EMBEDDER: siglip
+      AD_SIGLIP_MODEL: google/siglip2-base-patch16-224
+      AD_MILVUS_DIM: "768"
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PYTHONUNBUFFERED: "1"
+      TOKENIZERS_PARALLELISM: "false"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15.3"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.5.3
+
+      - name: Install base project dependencies
+        run: poetry install --no-interaction
+
+      - name: Install SigLIP runtime (CPU PyTorch)
+        run: |
+          poetry run pip install --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.16.0
+          poetry run pip install transformers==5.27.1 pillow==13.0.0 sentencepiece==0.2.3
+
+      - name: Run unit tests
+        run: poetry run pytest tests/test_embedder.py tests/test_cli.py tests/test_bdd100k.py
+
+      - name: Verify SigLIP model load and text embedding
+        run: |
+          poetry run python -c "from ad_milvus import SiglipEmbedder; e=SiglipEmbedder(); v=e.encode_text('雨夜城市道路行人'); print('dim=', len(v), 'norm2=', round(sum(x*x for x in v), 6))"
+
+      - name: Download BDD100K val labels and val images (official ETH mirror)
+        run: |
+          mkdir -p bdd_data
+          curl -fL --retry 3 --retry-delay 5 \
+            -o bdd_data/bdd100k_det_20_labels_trainval.zip \
+            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_det_20_labels_trainval.zip"
+          unzip -q bdd_data/bdd100k_det_20_labels_trainval.zip -d bdd_data/labels
+          VAL_JSON=$(find bdd_data/labels -name 'det_val.json' -print -quit)
+          test -n "$VAL_JSON"
+          curl -fL --retry 3 --retry-delay 5 \
+            -o bdd_data/100k_images_val.zip \
+            "https://dl.cv.ethz.ch/bdd100k/data/100k_images_val.zip"
+          unzip -q bdd_data/100k_images_val.zip -d bdd_data/images
+          IMG_DIR=$(dirname "$(find bdd_data/images -name '*.jpg' -print -quit)")
+          test -n "$IMG_DIR"
+          echo "VAL_JSON=$VAL_JSON" >> "$GITHUB_ENV"
+          echo "IMG_DIR=$IMG_DIR" >> "$GITHUB_ENV"
+          echo "det_val=$VAL_JSON"
+          echo "img_dir=$IMG_DIR"
+          find bdd_data/images -name '*.jpg' | wc -l
+
+      - name: Convert 48 BDD100K val frames for SigLIP smoke
+        run: |
+          poetry run ad-milvus convert-bdd100k \
+            --labels "$VAL_JSON" \
+            --split val \
+            --image-dir "$IMG_DIR" \
+            --limit 48 \
+            --output bdd_data/bdd100k_val_siglip_48.jsonl
+          wc -l bdd_data/bdd100k_val_siglip_48.jsonl
+
+      - name: SigLIP retrieval over BDD100K val frames
+        run: |
+          poetry run ad-milvus search \
+            --query "雨夜城市道路行人" \
+            --data bdd_data/bdd100k_val_siglip_48.jsonl \
+            --top-k 5 \
+            --json-output bdd_data/siglip_search_result.json \
+            > bdd_data/siglip_search_stdout.json
+          poetry run python -c "import json; d=json.load(open('bdd_data/siglip_search_result.json', encoding='utf-8')); print('filter=', d['milvus_filter']); print('keywords=', d['matched_keywords']); [print('rank', h['rank'], 'score', h['score'], h['clip_id'], h['caption']) for h in d['hits']]"
+
+      - name: Upload SigLIP smoke outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: siglip-bdd100k-smoke
+          path: |
+            bdd_data/bdd100k_val_siglip_48.jsonl
+            bdd_data/siglip_search_result.json

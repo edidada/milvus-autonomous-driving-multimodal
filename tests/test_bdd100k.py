@@ -115,6 +115,30 @@ def test_entry_to_record_partly_cloudy_dusk_and_yellow_light() -> None:
     assert record.risk_score == pytest.approx(0.50)
 
 
+def test_entry_to_record_supports_det_20_category_names() -> None:
+    entry = _entry(
+        name="det20.jpg",
+        labels=[
+            {"category": "pedestrian", "attributes": {}},
+            {"category": "motorcycle", "attributes": {}},
+            {"category": "bicycle", "attributes": {}},
+            {"category": "traffic sign", "attributes": {}},
+        ],
+    )
+    record = entry_to_record(entry)
+    assert record.tags == (
+        "bicycle",
+        "cyclist",
+        "motorcycle",
+        "pedestrian",
+        "traffic_sign",
+    )
+    assert "行人" in record.caption
+    assert "自行车" in record.caption
+    assert "摩托车" in record.caption
+    assert record.risk_score == pytest.approx(0.55)
+
+
 def test_entry_to_record_rejects_invalid_entries() -> None:
     with pytest.raises(ValueError):
         entry_to_record({"name": "  "})

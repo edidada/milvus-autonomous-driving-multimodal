@@ -45,6 +45,7 @@ TIME_MAP: dict[str, str] = {
 }
 
 CATEGORY_TO_TAG: dict[str, str] = {
+    # legacy label release names
     "person": "pedestrian",
     "rider": "cyclist",
     "car": "car",
@@ -55,6 +56,10 @@ CATEGORY_TO_TAG: dict[str, str] = {
     "bike": "bicycle",
     "traffic light": "traffic_light",
     "traffic sign": "traffic_sign",
+    # Detection 2020 (det_20) class names
+    "pedestrian": "pedestrian",
+    "motorcycle": "motorcycle",
+    "bicycle": "bicycle",
 }
 
 TAG_ZH: dict[str, str] = {

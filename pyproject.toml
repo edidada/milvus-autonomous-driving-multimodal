@@ -25,6 +25,15 @@ packages = [{ include = "ad_milvus", from = "src" }]
 [tool.poetry.group.dev.dependencies]
 pytest = "==9.2.0"
 
+[tool.poetry.group.siglip]
+optional = true
+
+[tool.poetry.group.siglip.dependencies]
+torch = "==2.16.0"
+transformers = "==5.27.1"
+pillow = "==13.0.0"
+sentencepiece = "==0.2.3"
+
 [build-system]
 requires = ["poetry-core==2.5.0"]
 build-backend = "poetry.core.masonry.api"

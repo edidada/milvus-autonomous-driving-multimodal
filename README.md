@@ -8,7 +8,7 @@
 
 智能驾驶测试车辆每天产生数 TB 视频数据，人工逐帧回看成本极高。工业界典型做法：
 
-1. **多模态向量化**：视觉编码器（CLIP / 中文 CLIP / InternVL 等）对关键帧编码得到图像向量，文本编码器对场景描述 / 查询编码得到文本向量，二者位于同一语义空间。
+1. **多模态向量化**：首选 SigLIP / SigLIP 2 对关键帧与中文场景描述编码到同一语义空间（DINOv2 可作为额外的视觉向量用于空间结构、近重复帧检索；CLIP 仅作为经典 baseline）。
 2. **Milvus 存储与索引**：图像向量、文本向量 + 天气、道路类型、时段、城市、车速、风险分、事件标签等标量字段存入同一 Collection；向量字段建立 HNSW 索引。
 3. **结构化过滤 + 向量召回融合**：查询“雨夜隧道口的施工区”先解析出 `weather=rainy`、`time_of_day=night`、`road_type=tunnel`、`tag=construction` 等约束下推为 Milvus 布尔表达式，再做双向量混合检索（RRF 重排）。
 4. **Corner Case 挖掘**：统计场景组合与标签的稀有度，结合风险分排序，输出高优先级片段进入标注与模型回归。
@@ -20,7 +20,7 @@
 JSONL 清单
    │
    ▼
-ScenarioRecord ──► Embedder（离线 HashingEmbedder / 生产可替换 CLIP）
+ScenarioRecord ──► Embedder（离线 HashingEmbedder / 生产 SigLIP 2）
    │                     │ image_vector / text_vector
    ▼                     ▼
 ScenarioIndexer ──► ScenarioStore ◄─── ScenarioRetriever ◄── parse_query("雨夜隧道口的施工区")
@@ -37,7 +37,7 @@ ScenarioIndexer ──► ScenarioStore ◄─── ScenarioRetriever ◄──
 | --- | --- |
 | `models.py` | `ScenarioRecord` 领域模型、标签规范化与序列化（`\|construction\|puddle\|`）、JSONL 读取、`to_manifest_dict` |
 | `bdd100k.py` | BDD100K 官方 label JSON → `ScenarioRecord` 适配：天气/场景/时段映射、目标类别标签、中文 caption 合成、启发式 risk_score、JSONL 输出 |
-| `embedder.py` | `Embedder` 协议与确定性 `HashingEmbedder`（字符 n-gram 特征哈希、L2 归一化），离线替代真实视觉-语言模型 |
+| `embedder.py` | `Embedder` 协议、离线 `HashingEmbedder`（字符 n-gram 特征哈希、L2 归一化）与生产可选 `SiglipEmbedder`（SigLIP 2 图像/文本编码，768 维） |
 | `filters.py` | `ScenarioFilter`：结构化约束 → Milvus 表达式、进程内匹配、AND 合并 |
 | `query.py` | 中文查询词表解析：天气 / 时段 / 道路类型 / 事件标签 |
 | `store.py` | `ScenarioStore` 协议、`EmbeddedScenario`、`SearchHit` |
@@ -50,7 +50,7 @@ ScenarioIndexer ──► ScenarioStore ◄─── ScenarioRetriever ◄──
 
 ### Milvus Collection Schema
 
-Collection 默认名 `ad_scenarios`，向量维度默认 64（可通过 `AD_MILVUS_DIM` 或配置调整）：
+Collection 默认名 `ad_scenarios`，`HashingEmbedder` 默认 64 维，`AD_EMBEDDER=siglip` 默认 768 维（均可用 `AD_MILVUS_DIM` 显式覆盖）：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ poetry run ad-milvus mine --data data/sample_scenarios.jsonl --top-n 3 --output 
 
 ## 接入 BDD100K
 
-官方 label release（`bdd100k_labels_release.zip`）中的 `bdd100k_labels_images_*.json` 由适配器转换为本仓库标准 JSONL 清单；**本地和 WSL 无需处理数据集，下载、转换与验证全部在 GitHub Actions 的 `BDD100K Pipeline` 工作流中完成**。
+官方 Detection 2020 标签包（`bdd100k_det_20_labels_trainval.zip`，来自 ETH 官方镜像 `https://dl.cv.ethz.ch/bdd100k/data/`）中的 `bdd100k/labels/det_20/det_val.json` 由适配器转换为本仓库标准 JSONL 清单（旧版 `bdd100k_labels_images_val.json` 同样兼容）；**本地和 WSL 无需处理数据集，下载、转换与验证全部在 GitHub Actions 的 `BDD100K Pipeline` / `SigLIP BDD100K Smoke` 工作流中完成**。
 
 字段映射：
 
@@ -114,7 +114,7 @@ poetry run ad-milvus mine --data data/sample_scenarios.jsonl --top-n 3 --output 
 | `attributes.weather`（clear/rainy/snowy/foggy/overcast/partly cloudy） | `weather`（sunny/rainy/snowy/foggy/overcast/partly_cloudy） |
 | `attributes.scene`（city street/highway/residential/parking lot/gas stations/tunnel） | `road_type`（urban/highway/residential/parking/gas_station/tunnel） |
 | `attributes.timeofday`（daytime/night/dawn/dusk） | `time_of_day`（day/dusk/night；`dawn/dusk` 映射为 `dusk`） |
-| `labels[].category`（person/car/truck/bus/train/motor/bike/rider/traffic light/traffic sign） | `tags`（pedestrian/car/truck/bus/train/motorcycle/bicycle/cyclist/traffic_light/traffic_sign；红灯/黄灯追加 `red_light`/`yellow_light`） |
+| `labels[].category`（Det 2020: pedestrian/rider/car/truck/bus/train/motorcycle/bicycle/traffic light/traffic sign；旧版 person/motor/bike 也兼容） | `tags`（pedestrian/car/truck/bus/train/motorcycle/bicycle/cyclist/traffic_light/traffic_sign；红灯/黄灯追加 `red_light`/`yellow_light`） |
 | `labels[].category` + 属性 | 合成中文 `caption`，如“雨天城市道路夜晚，画面中有小汽车、行人、交通灯” |
 | `timestamp` | `frame_ts` |
 | — | `risk_score`：启发式优先级（弱势道路使用者 +0.25、雨雪雾 +0.15、夜间 +0.15、大车 +0.10、红/黄灯 +0.10、隧道/高速 +0.05、基础 0.15，上限 1.0），仅用于 Corner Case 排序，不是真实风险标注 |
@@ -129,7 +129,7 @@ poetry run ad-milvus convert-bdd100k \
   --output bdd_data/bdd100k_val_scenarios.jsonl
 ```
 
-当前 `HashingEmbedder` 仅基于 caption 与元数据编码，因此 CI 只下载 label release（不下载数 GB 图片）；`image_uri` 已按官方 10K Images 解压布局写好，后续接入 CLIP 等视觉编码器时再下载 `bdd100k_images_10k.zip` 即可。
+`BDD100K Pipeline` 使用 `HashingEmbedder` 仅下载标签（不下载图片），全量转换 val 标签并在内存后端检索/挖掘；`SigLIP BDD100K Smoke` 下载 val 图像（`100k_images_val.zip`）并抽取 48 帧跑真实 SigLIP 2 图像向量 + 中文查询检索。`image_uri` 按实际解压出的 `<IMG_DIR>/<name>` 写入清单。
 
 ## 接入真实 Milvus 集群
 
@@ -145,9 +145,19 @@ poetry run ad-milvus search --query "雨夜隧道口的施工区" --top-k 5
 poetry run ad-milvus mine --top-n 20 --output reflow.jsonl
 ```
 
-环境变量：`AD_MILVUS_URI`、`AD_MILVUS_TOKEN`、`AD_MILVUS_COLLECTION`、`AD_MILVUS_DIM`、`AD_MILVUS_TOP_K`。
+环境变量：`AD_MILVUS_URI`、`AD_MILVUS_TOKEN`、`AD_MILVUS_COLLECTION`、`AD_MILVUS_DIM`、`AD_MILVUS_TOP_K`、`AD_EMBEDDER`（`hashing` 默认 / `siglip`）、`AD_SIGLIP_MODEL`（默认 `google/siglip2-base-patch16-224`）、`AD_IMAGE_ROOT`（可选图片根目录）。
 
-### 替换为生产级多模态编码器
+### 使用 SigLIP 2 编码器
+
+```bash
+poetry install --with siglip
+export AD_EMBEDDER=siglip AD_MILVUS_DIM=768
+export AD_SIGLIP_MODEL=google/siglip2-base-patch16-224
+poetry run ad-milvus ingest --data bdd_data/bdd100k_val_siglip_48.jsonl
+poetry run ad-milvus search --query "雨夜城市道路行人" --top-k 5
+```
+
+`AD_EMBEDDER=siglip` 时 `AD_MILVUS_DIM` 未设置则自动取 768（SigLIP 2 base 的 `projection_dim`）；更换模型/维度时需新建 Collection 或重建索引。`SiglipEmbedder` 读取本地图片路径（`image_uri`，支持相对 `AD_IMAGE_ROOT` 或当前目录解析），输出 L2 归一化的 768 维向量。CLIP 不再作为默认方案；DINOv2 适合将来作为独立 `dino_vector` 字段补充空间结构/近重复检索。
 
 `Embedder` 协议只要求：
 
@@ -159,20 +169,21 @@ class Embedder(Protocol):
     def encode_scene(self, record: ScenarioRecord) -> list[float]: ...
 ```
 
-将 `HashingEmbedder` 替换为 CLIP / 中文 CLIP 等对齐编码器的适配器即可，Milvus 侧只需保持 `AD_MILVUS_DIM` 与模型输出维度一致（更换维度时需新建 Collection 或重建索引）。
+`SiglipEmbedder` 已实现上述协议；如需补充 DINOv2 视觉向量，可新增适配器并扩展 schema，Milvus 侧保持 `AD_MILVUS_DIM` 与模型输出维度一致（更换维度时需新建 Collection 或重建索引）。
 
 ## 构建与 CI
 
 - 打包遵循 Python 官方 `pyproject.toml`（PEP 621 `[project]` 元数据）与 Poetry 官方构建后端 `poetry-core`，`poetry build` 产出 `dist/*.tar.gz` 与 `dist/*.whl`。
 - GitHub Actions（`.github/workflows/ci.yml`）：安装 Poetry → `poetry install` → `poetry build` → `pytest`（不连接 Milvus 服务）→ 安装构建出的 wheel 并执行 `ad-milvus` 冒烟命令 → 上传 `dist` 构建产物。
-- BDD100K Actions（`.github/workflows/bdd100k.yml`）：下载官方 BDD100K label release → `convert-bdd100k` 转换 val 集为 ScenarioRecord JSONL → 内存后端执行检索与 Corner Case 挖掘 → 上传转换后的 JSONL、检索结果与 reflow 清单 artifact。
+- BDD100K Actions（`.github/workflows/bdd100k.yml`）：下载 ETH 官方 Detection 2020 标签 → `convert-bdd100k` 全量转换 val → 内存后端检索与 Corner Case 挖掘 → 上传 JSONL、检索结果与 reflow 清单 artifact。
+- SigLIP Actions（`.github/workflows/siglip.yml`）：安装 CPU PyTorch/transformers → 验证 SigLIP 2 模型加载与文本向量 → 下载标签与 `100k_images_val.zip` → 转换 48 帧并用 `AD_EMBEDDER=siglip` 跑中文查询检索 → 上传结果 artifact。
 
 ## 测试说明
 
 | 测试文件 | 覆盖内容 |
 | --- | --- |
 | `test_models.py` | 领域模型校验、标签序列化、JSONL 解析 |
-| `test_embedder.py` | 向量确定性/归一化、相似文本余弦更高 |
+| `test_embedder.py` | HashingEmbedder 向量确定性/归一化、相似文本余弦更高；SiglipEmbedder 参数校验与图片路径解析 |
 | `test_filters.py` | Milvus 表达式生成、字符串转义、AND 合并、进程内匹配 |
 | `test_query.py` | 中文场景查询解析与基础过滤合并 |
 | `test_memory_store.py` | 内存后端 upsert/search/delete/排序 |
@@ -188,7 +199,8 @@ class Embedder(Protocol):
 .
 ├── .github/workflows/
 │   ├── ci.yml
-│   └── bdd100k.yml
+│   ├── bdd100k.yml
+│   └── siglip.yml
 ├── data/sample_scenarios.jsonl
 ├── pyproject.toml
 ├── README.md

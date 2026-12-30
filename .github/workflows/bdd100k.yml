@@ -40,22 +40,23 @@ jobs:
       - name: Run BDD100K adapter tests
         run: poetry run pytest tests/test_bdd100k.py
 
-      - name: Download BDD100K label archive (official legacy mirror, labels only)
+      - name: Download BDD100K Detection 2020 labels (official ETH mirror)
         run: |
           mkdir -p bdd_data
           curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_labels.zip \
-            "http://dl.yf.io/bdd100k/bdd100k_labels.zip" \
-            || curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_labels.zip \
+            -o bdd_data/bdd100k_det_20_labels_trainval.zip \
             "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_det_20_labels_trainval.zip"
-          unzip -q bdd_data/bdd100k_labels.zip -d bdd_data/labels
-          find bdd_data/labels -name 'bdd100k_labels_images_*.json' -printf '%p %s bytes\n'
+          unzip -q bdd_data/bdd100k_det_20_labels_trainval.zip -d bdd_data/labels
+          find bdd_data/labels -name '*.json' -printf '%p %s bytes\n'
 
       - name: Convert BDD100K val labels to ScenarioRecord JSONL
         run: |
-          VAL_JSON=$(find bdd_data/labels -name 'bdd100k_labels_images_val.json' | head -n 1)
+          VAL_JSON=$(find bdd_data/labels -name 'det_val.json' -print -quit)
+          if [ -z "$VAL_JSON" ]; then
+            VAL_JSON=$(find bdd_data/labels -name 'bdd100k_labels_images_val.json' -print -quit)
+          fi
           test -n "$VAL_JSON"
+          poetry run python -c "import json,sys; data=json.load(open(sys.argv[1], encoding='utf-8')); print('entries=', len(data)); print('keys=', sorted(data[0].keys())); print('attributes=', data[0].get('attributes')); print('first_label=', (data[0].get('labels') or [None])[0])" "$VAL_JSON"
           poetry run ad-milvus convert-bdd100k \
             --labels "$VAL_JSON" \
             --split val \

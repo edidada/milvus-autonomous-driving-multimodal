@@ -11,7 +11,7 @@ from typing import Sequence
 from . import __version__
 from .bdd100k import convert_bdd100k
 from .config import Settings
-from .embedder import HashingEmbedder
+from .embedder import HashingEmbedder, SiglipEmbedder
 from .memory_store import InMemoryScenarioStore
 from .milvus_store import MilvusScenarioStore, MilvusStoreConfig
 from .mining import CornerCaseMiner
@@ -77,8 +77,18 @@ def _milvus_config(args: argparse.Namespace, settings: Settings) -> MilvusStoreC
     )
 
 
+def _build_embedder(settings: Settings):
+    if settings.embedder == "siglip":
+        return SiglipEmbedder(
+            model_name=settings.siglip_model,
+            dim=settings.embedding_dim,
+            image_root=settings.image_root or None,
+        )
+    return HashingEmbedder(settings.embedding_dim)
+
+
 def _build_store(args: argparse.Namespace, settings: Settings):
-    embedder = HashingEmbedder(settings.embedding_dim)
+    embedder = _build_embedder(settings)
     data_path = getattr(args, "data", None)
     if data_path:
         records = ScenarioRecord.from_jsonl(data_path)
