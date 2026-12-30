@@ -47,7 +47,7 @@ jobs:
             -o bdd_data/labels/val/metadata.jsonl \
             "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/metadata.jsonl"
           wc -l bdd_data/labels/val/metadata.jsonl
-          poetry run python -c "import json; row=json.loads(open('bdd_data/labels/val/metadata.jsonl', encoding='utf-8').readline()); print('keys=', sorted(row.keys())); print('file_name=', row.get('file_name'), 'weather=', row.get('weather'), 'scene=', row.get('scene'), 'timeofday=', row.get('timeofday')); print('first_object=', (row.get('objects') or [None])[0])"
+          poetry run python -c "import json; row=json.loads(open('bdd_data/labels/val/metadata.jsonl', encoding='utf-8').readline()); objects=row.get('objects') or {}; print('keys=', sorted(row.keys())); print('file_name=', row.get('file_name'), 'weather=', row.get('weather'), 'scene=', row.get('scene'), 'timeofday=', row.get('timeofday')); print('objects_type=', type(objects).__name__, 'objects_keys=', sorted(objects.keys()) if isinstance(objects, dict) else len(objects))"
 
       - name: Convert BDD100K val metadata to ScenarioRecord JSONL
         run: |
