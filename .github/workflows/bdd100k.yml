@@ -40,16 +40,16 @@ jobs:
       - name: Run BDD100K adapter tests
         run: poetry run pytest tests/test_bdd100k.py
 
-      - name: Download BDD100K label release (official mirror, labels only)
+      - name: Download BDD100K label archive (official legacy mirror, labels only)
         run: |
           mkdir -p bdd_data
           curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_labels_release.zip \
-            "https://bdd-data-storage-release.s3.us-west-2.amazonaws.com/bdd100k/bdd100k_labels_release.zip" \
+            -o bdd_data/bdd100k_labels.zip \
+            "http://dl.yf.io/bdd100k/bdd100k_labels.zip" \
             || curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_labels_release.zip \
-            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_labels_release.zip"
-          unzip -q bdd_data/bdd100k_labels_release.zip -d bdd_data/labels
+            -o bdd_data/bdd100k_labels.zip \
+            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_det_20_labels_trainval.zip"
+          unzip -q bdd_data/bdd100k_labels.zip -d bdd_data/labels
           find bdd_data/labels -name 'bdd100k_labels_images_*.json' -printf '%p %s bytes\n'
 
       - name: Convert BDD100K val labels to ScenarioRecord JSONL
