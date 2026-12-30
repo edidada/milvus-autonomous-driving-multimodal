@@ -135,7 +135,8 @@ def test_entry_to_record_supports_det_20_category_names() -> None:
     assert "行人" in record.caption
     assert "自行车" in record.caption
     assert "摩托车" in record.caption
-    assert record.risk_score == pytest.approx(0.55)
+    assert record.risk_score == pytest.approx(0.70)
+    assert record.caption == "雨天城市道路夜晚，画面中有自行车、摩托车、行人"
 
 
 def test_entry_to_record_rejects_invalid_entries() -> None:
