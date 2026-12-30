@@ -176,6 +176,7 @@ class Embedder(Protocol):
 - GitHub Actions（`.github/workflows/ci.yml`）：安装 Poetry → `poetry install` → `poetry build` → `pytest`（不连接 Milvus 服务）→ 安装构建出的 wheel 并执行 `ad-milvus` 冒烟命令 → 上传 `dist` 构建产物。
 - BDD100K Actions（`.github/workflows/bdd100k.yml`）：从 Hugging Face BDD100K 镜像下载 val shard 0 的 `metadata.jsonl` → `convert-bdd100k` 转换 → 内存后端检索与 Corner Case 挖掘 → 上传 JSONL、检索结果与 reflow 清单 artifact。
 - SigLIP Actions（`.github/workflows/siglip.yml`）：安装 CPU PyTorch/transformers → 跑单测 → 验证 SigLIP 2 模型加载与文本向量 → 下载 48 帧 BDD100K val 图像与 metadata → 转换并用 `AD_EMBEDDER=siglip` 跑中文查询检索 → 上传结果 artifact。
+- 业务验收 Actions（`.github/workflows/business.yml`）：下载真实 BDD100K val shard 元数据与 48 张 JPG，执行 `scripts/business_acceptance.py` 黑盒业务验收：全量转换 5000 帧 → “雨夜城市道路行人”检索结果与过滤条件校验 → Corner Case 挖掘 10 条与 `reflow.v1` 回灌清单校验 → 伪标签自动标注 → SigLIP 2 真实图像双路检索与图文自动标注；输出并上传 `business_report.json` 与过程产物。
 
 ## 测试说明
 
@@ -199,7 +200,9 @@ class Embedder(Protocol):
 ├── .github/workflows/
 │   ├── ci.yml
 │   ├── bdd100k.yml
+│   ├── business.yml
 │   └── siglip.yml
+├── scripts/business_acceptance.py
 ├── data/sample_scenarios.jsonl
 ├── pyproject.toml
 ├── README.md

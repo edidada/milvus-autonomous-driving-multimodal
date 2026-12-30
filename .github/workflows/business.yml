@@ -1,0 +1,89 @@
+name: Business E2E Acceptance
+
+on:
+  push:
+    paths:
+      - "scripts/business_acceptance.py"
+      - "src/ad_milvus/**"
+      - ".github/workflows/business.yml"
+  pull_request:
+    paths:
+      - "scripts/business_acceptance.py"
+      - "src/ad_milvus/**"
+      - ".github/workflows/business.yml"
+  workflow_dispatch:
+
+jobs:
+  business-acceptance:
+    runs-on: ubuntu-latest
+    env:
+      AD_SIGLIP_MODEL: google/siglip2-base-patch16-224
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PYTHONUNBUFFERED: "1"
+      TOKENIZERS_PARALLELISM: "false"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15.3"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.5.3
+
+      - name: Install base project dependencies
+        run: poetry install --no-interaction
+
+      - name: Install SigLIP runtime (CPU PyTorch)
+        run: |
+          poetry run pip install --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.16.0
+          poetry run pip install transformers==5.27.1 pillow==13.0.0 sentencepiece==0.2.3
+
+      - name: Download real BDD100K val shard metadata and 48 JPGs
+        run: |
+          mkdir -p bdd_data/hf_val bdd_data/images_val
+          curl -fL --retry 3 --retry-delay 5 \
+            -o bdd_data/hf_val/metadata.jsonl \
+            "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/metadata.jsonl"
+          poetry run python - <<'PY'
+          import json
+          import subprocess
+          import urllib.parse
+
+          rows = []
+          with open("bdd_data/hf_val/metadata.jsonl", encoding="utf-8") as handle:
+              for line in handle:
+                  if line.strip():
+                      rows.append(json.loads(line))
+                  if len(rows) >= 48:
+                      break
+          base = "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/"
+          for row in rows:
+              name = row["file_name"]
+              url = base + urllib.parse.quote(name)
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--retry-delay", "3",
+                   "-o", f"bdd_data/images_val/{name}", url],
+                  check=True,
+              )
+          print("prepared", len(rows), "real BDD100K frames")
+          PY
+          wc -l bdd_data/hf_val/metadata.jsonl
+          find bdd_data/images_val -name '*.jpg' | wc -l
+
+      - name: Run business acceptance (convert -> search -> mine/reflow -> auto-label -> SigLIP)
+        run: |
+          poetry run python scripts/business_acceptance.py \
+            --labels bdd_data/hf_val/metadata.jsonl \
+            --image-dir bdd_data/images_val \
+            --output-dir bdd_data/business
+
+      - name: Upload business acceptance outputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bdd100k-business-acceptance
+          path: bdd_data/business/
