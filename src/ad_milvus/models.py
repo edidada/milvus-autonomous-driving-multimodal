@@ -86,6 +86,23 @@ class ScenarioRecord:
     def serialized_tags(self) -> str:
         return tag_string(self.tags)
 
+    def to_manifest_dict(self) -> dict[str, object]:
+        """Serialize to the canonical JSONL manifest shape."""
+
+        return {
+            "clip_id": self.clip_id,
+            "frame_ts": int(self.frame_ts),
+            "image_uri": self.image_uri,
+            "caption": self.caption,
+            "weather": self.weather,
+            "road_type": self.road_type,
+            "time_of_day": self.time_of_day,
+            "city": self.city,
+            "speed_kmh": float(self.speed_kmh),
+            "risk_score": float(self.risk_score),
+            "tags": list(self.tags),
+        }
+
     def to_row(self, image_vector: Iterable[float], text_vector: Iterable[float]) -> dict[str, object]:
         """Convert to the dict shape accepted by MilvusClient.upsert."""
 

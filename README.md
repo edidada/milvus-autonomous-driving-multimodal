@@ -35,7 +35,8 @@ ScenarioIndexer ──► ScenarioStore ◄─── ScenarioRetriever ◄──
 
 | 模块 | 职责 |
 | --- | --- |
-| `models.py` | `ScenarioRecord` 领域模型、标签规范化与序列化（`\|construction\|puddle\|`）、JSONL 读取 |
+| `models.py` | `ScenarioRecord` 领域模型、标签规范化与序列化（`\|construction\|puddle\|`）、JSONL 读取、`to_manifest_dict` |
+| `bdd100k.py` | BDD100K 官方 label JSON → `ScenarioRecord` 适配：天气/场景/时段映射、目标类别标签、中文 caption 合成、启发式 risk_score、JSONL 输出 |
 | `embedder.py` | `Embedder` 协议与确定性 `HashingEmbedder`（字符 n-gram 特征哈希、L2 归一化），离线替代真实视觉-语言模型 |
 | `filters.py` | `ScenarioFilter`：结构化约束 → Milvus 表达式、进程内匹配、AND 合并 |
 | `query.py` | 中文查询词表解析：天气 / 时段 / 道路类型 / 事件标签 |
@@ -101,6 +102,35 @@ poetry run ad-milvus mine --data data/sample_scenarios.jsonl --top-n 3 --output 
 }
 ```
 
+## 接入 BDD100K
+
+官方 label release（`bdd100k_labels_release.zip`）中的 `bdd100k_labels_images_*.json` 由适配器转换为本仓库标准 JSONL 清单；**本地和 WSL 无需处理数据集，下载、转换与验证全部在 GitHub Actions 的 `BDD100K Pipeline` 工作流中完成**。
+
+字段映射：
+
+| BDD100K | ScenarioRecord |
+| --- | --- |
+| `name` | `clip_id = Path(name).stem`，`image_uri = bdd100k/images/10k/<split>/<name>` |
+| `attributes.weather`（clear/rainy/snowy/foggy/overcast/partly cloudy） | `weather`（sunny/rainy/snowy/foggy/overcast/partly_cloudy） |
+| `attributes.scene`（city street/highway/residential/parking lot/gas stations/tunnel） | `road_type`（urban/highway/residential/parking/gas_station/tunnel） |
+| `attributes.timeofday`（daytime/night/dawn/dusk） | `time_of_day`（day/dusk/night；`dawn/dusk` 映射为 `dusk`） |
+| `labels[].category`（person/car/truck/bus/train/motor/bike/rider/traffic light/traffic sign） | `tags`（pedestrian/car/truck/bus/train/motorcycle/bicycle/cyclist/traffic_light/traffic_sign；红灯/黄灯追加 `red_light`/`yellow_light`） |
+| `labels[].category` + 属性 | 合成中文 `caption`，如“雨天城市道路夜晚，画面中有小汽车、行人、交通灯” |
+| `timestamp` | `frame_ts` |
+| — | `risk_score`：启发式优先级（弱势道路使用者 +0.25、雨雪雾 +0.15、夜间 +0.15、大车 +0.10、红/黄灯 +0.10、隧道/高速 +0.05、基础 0.15，上限 1.0），仅用于 Corner Case 排序，不是真实风险标注 |
+
+命令行转换（在 Actions 中执行；也可手工对下载后的 label JSON 运行）：
+
+```bash
+poetry run ad-milvus convert-bdd100k \
+  --labels bdd_data/bdd100k/labels/bdd100k_labels_images_val.json \
+  --split val \
+  --image-dir bdd100k/images/10k/val \
+  --output bdd_data/bdd100k_val_scenarios.jsonl
+```
+
+当前 `HashingEmbedder` 仅基于 caption 与元数据编码，因此 CI 只下载 label release（不下载数 GB 图片）；`image_uri` 已按官方 10K Images 解压布局写好，后续接入 CLIP 等视觉编码器时再下载 `bdd100k_images_10k.zip` 即可。
+
 ## 接入真实 Milvus 集群
 
 设置环境变量后使用 `ingest` / `search` / `mine`（不带 `--data` 即走 Milvus 后端）：
@@ -135,6 +165,7 @@ class Embedder(Protocol):
 
 - 打包遵循 Python 官方 `pyproject.toml`（PEP 621 `[project]` 元数据）与 Poetry 官方构建后端 `poetry-core`，`poetry build` 产出 `dist/*.tar.gz` 与 `dist/*.whl`。
 - GitHub Actions（`.github/workflows/ci.yml`）：安装 Poetry → `poetry install` → `poetry build` → `pytest`（不连接 Milvus 服务）→ 安装构建出的 wheel 并执行 `ad-milvus` 冒烟命令 → 上传 `dist` 构建产物。
+- BDD100K Actions（`.github/workflows/bdd100k.yml`）：下载官方 BDD100K label release → `convert-bdd100k` 转换 val 集为 ScenarioRecord JSONL → 内存后端执行检索与 Corner Case 挖掘 → 上传转换后的 JSONL、检索结果与 reflow 清单 artifact。
 
 ## 测试说明
 
@@ -149,12 +180,15 @@ class Embedder(Protocol):
 | `test_mining.py` | 稀有度评分、按 clip 去重、min-risk、reflow 导出 |
 | `test_milvus_store.py` | 使用 Fake `MilvusClient` 验证 Schema、HNSW 索引、过滤表达式、双路混合检索、扫描/计数 |
 | `test_cli.py` | `ad-milvus` 命令与配置加载 |
+| `test_bdd100k.py` | BDD100K label 字段映射、中文 caption、risk 启发式、JSONL 转换与内存检索 |
 
 ## 目录结构
 
 ```
 .
-├── .github/workflows/ci.yml
+├── .github/workflows/
+│   ├── ci.yml
+│   └── bdd100k.yml
 ├── data/sample_scenarios.jsonl
 ├── pyproject.toml
 ├── README.md
@@ -162,6 +196,7 @@ class Embedder(Protocol):
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── auto_label.py
+│   ├── bdd100k.py
 │   ├── cli.py
 │   ├── config.py
 │   ├── embedder.py
@@ -174,4 +209,5 @@ class Embedder(Protocol):
 │   ├── query.py
 │   └── store.py
 └── tests/
+    ├── test_bdd100k.py
 ```

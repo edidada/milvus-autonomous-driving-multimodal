@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import __version__
+from .bdd100k import convert_bdd100k
 from .config import Settings
 from .embedder import HashingEmbedder
 from .memory_store import InMemoryScenarioStore
@@ -50,6 +51,20 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = subparsers.add_parser("ingest", help="encode a JSONL manifest into Milvus")
     ingest.add_argument("--data", required=True, help="JSONL manifest to ingest")
     _add_milvus_options(ingest)
+
+    convert = subparsers.add_parser(
+        "convert-bdd100k",
+        help="convert BDD100K label JSON into the canonical ScenarioRecord JSONL manifest",
+    )
+    convert.add_argument("--labels", required=True, help="path to bdd100k_labels_images_*.json")
+    convert.add_argument("--output", required=True, help="output JSONL manifest path")
+    convert.add_argument("--split", choices=["train", "val", "test"], default="val")
+    convert.add_argument(
+        "--image-dir",
+        default=None,
+        help="image URI directory prefix (default: bdd100k/images/10k/<split>)",
+    )
+    convert.add_argument("--limit", type=int, default=None, help="optional max entries for quick runs")
     return parser
 
 
@@ -142,6 +157,24 @@ def _cmd_mine(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _cmd_convert_bdd100k(args: argparse.Namespace) -> int:
+    image_dir = args.image_dir or f"bdd100k/images/10k/{args.split}"
+    count = convert_bdd100k(
+        args.labels,
+        args.output,
+        image_dir=image_dir,
+        limit=args.limit,
+    )
+    payload = {
+        "converted": count,
+        "labels": args.labels,
+        "output": args.output,
+        "image_dir": image_dir,
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
     records = ScenarioRecord.from_jsonl(args.data)
     embedder = HashingEmbedder(settings.embedding_dim)
@@ -163,6 +196,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "version":
             print(f"ad-milvus {__version__}")
             return 0
+        if args.command == "convert-bdd100k":
+            return _cmd_convert_bdd100k(args)
         settings = Settings.from_env()
         if args.command == "search":
             return _cmd_search(args, settings)

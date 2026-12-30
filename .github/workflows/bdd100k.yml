@@ -1,0 +1,89 @@
+name: BDD100K Pipeline
+
+on:
+  push:
+    paths:
+      - "src/ad_milvus/bdd100k.py"
+      - "src/ad_milvus/cli.py"
+      - "src/ad_milvus/models.py"
+      - "tests/test_bdd100k.py"
+      - ".github/workflows/bdd100k.yml"
+      - "pyproject.toml"
+      - "poetry.lock"
+  pull_request:
+    paths:
+      - "src/ad_milvus/bdd100k.py"
+      - "src/ad_milvus/cli.py"
+      - "src/ad_milvus/models.py"
+      - "tests/test_bdd100k.py"
+      - ".github/workflows/bdd100k.yml"
+      - "pyproject.toml"
+      - "poetry.lock"
+  workflow_dispatch:
+
+jobs:
+  bdd100k-convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.5.3
+
+      - name: Install dependencies
+        run: poetry install --no-interaction
+
+      - name: Run BDD100K adapter tests
+        run: poetry run pytest tests/test_bdd100k.py
+
+      - name: Download BDD100K label release (official mirror, labels only)
+        run: |
+          mkdir -p bdd_data
+          curl -fL --retry 3 --retry-delay 5 \
+            -o bdd_data/bdd100k_labels_release.zip \
+            "https://bdd-data-storage-release.s3.us-west-2.amazonaws.com/bdd100k/bdd100k_labels_release.zip" \
+            || curl -fL --retry 3 --retry-delay 5 \
+            -o bdd_data/bdd100k_labels_release.zip \
+            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_labels_release.zip"
+          unzip -q bdd_data/bdd100k_labels_release.zip -d bdd_data/labels
+          find bdd_data/labels -name 'bdd100k_labels_images_*.json' -printf '%p %s bytes\n'
+
+      - name: Convert BDD100K val labels to ScenarioRecord JSONL
+        run: |
+          VAL_JSON=$(find bdd_data/labels -name 'bdd100k_labels_images_val.json' | head -n 1)
+          test -n "$VAL_JSON"
+          poetry run ad-milvus convert-bdd100k \
+            --labels "$VAL_JSON" \
+            --split val \
+            --image-dir bdd100k/images/10k/val \
+            --output bdd_data/bdd100k_val_scenarios.jsonl
+          wc -l bdd_data/bdd100k_val_scenarios.jsonl
+          head -n 3 bdd_data/bdd100k_val_scenarios.jsonl
+
+      - name: Retrieval and corner-case mining smoke test on BDD100K val
+        run: |
+          poetry run ad-milvus search \
+            --query "雨夜城市道路行人" \
+            --data bdd_data/bdd100k_val_scenarios.jsonl \
+            --top-k 5 \
+            --json-output bdd_data/bdd100k_search_result.json
+          poetry run ad-milvus mine \
+            --data bdd_data/bdd100k_val_scenarios.jsonl \
+            --top-n 10 \
+            --output bdd_data/bdd100k_reflow.jsonl \
+            > bdd_data/bdd100k_mine_result.json
+          cat bdd_data/bdd100k_mine_result.json
+
+      - name: Upload BDD100K processed outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: bdd100k-val-outputs
+          path: |
+            bdd_data/bdd100k_val_scenarios.jsonl
+            bdd_data/bdd100k_search_result.json
+            bdd_data/bdd100k_mine_result.json
+            bdd_data/bdd100k_reflow.jsonl
