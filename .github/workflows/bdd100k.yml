@@ -40,25 +40,19 @@ jobs:
       - name: Run BDD100K adapter tests
         run: poetry run pytest tests/test_bdd100k.py
 
-      - name: Download BDD100K Detection 2020 labels (official ETH mirror)
+      - name: Download BDD100K val labels/metadata from Hugging Face (dronefreak/BDD100K)
         run: |
-          mkdir -p bdd_data
+          mkdir -p bdd_data/labels/val
           curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_det_20_labels_trainval.zip \
-            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_det_20_labels_trainval.zip"
-          unzip -q bdd_data/bdd100k_det_20_labels_trainval.zip -d bdd_data/labels
-          find bdd_data/labels -name '*.json' -printf '%p %s bytes\n'
+            -o bdd_data/labels/val/metadata.jsonl \
+            "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/metadata.jsonl"
+          wc -l bdd_data/labels/val/metadata.jsonl
+          poetry run python -c "import json; row=json.loads(open('bdd_data/labels/val/metadata.jsonl', encoding='utf-8').readline()); print('keys=', sorted(row.keys())); print('file_name=', row.get('file_name'), 'weather=', row.get('weather'), 'scene=', row.get('scene'), 'timeofday=', row.get('timeofday')); print('first_object=', (row.get('objects') or [None])[0])"
 
-      - name: Convert BDD100K val labels to ScenarioRecord JSONL
+      - name: Convert BDD100K val metadata to ScenarioRecord JSONL
         run: |
-          VAL_JSON=$(find bdd_data/labels -name 'det_val.json' -print -quit)
-          if [ -z "$VAL_JSON" ]; then
-            VAL_JSON=$(find bdd_data/labels -name 'bdd100k_labels_images_val.json' -print -quit)
-          fi
-          test -n "$VAL_JSON"
-          poetry run python -c "import json,sys; data=json.load(open(sys.argv[1], encoding='utf-8')); print('entries=', len(data)); print('keys=', sorted(data[0].keys())); print('attributes=', data[0].get('attributes')); print('first_label=', (data[0].get('labels') or [None])[0])" "$VAL_JSON"
           poetry run ad-milvus convert-bdd100k \
-            --labels "$VAL_JSON" \
+            --labels bdd_data/labels/val/metadata.jsonl \
             --split val \
             --image-dir bdd100k/images/10k/val \
             --output bdd_data/bdd100k_val_scenarios.jsonl

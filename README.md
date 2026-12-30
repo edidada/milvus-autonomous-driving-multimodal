@@ -104,32 +104,31 @@ poetry run ad-milvus mine --data data/sample_scenarios.jsonl --top-n 3 --output 
 
 ## 接入 BDD100K
 
-官方 Detection 2020 标签包（`bdd100k_det_20_labels_trainval.zip`，来自 ETH 官方镜像 `https://dl.cv.ethz.ch/bdd100k/data/`）中的 `bdd100k/labels/det_20/det_val.json` 由适配器转换为本仓库标准 JSONL 清单（旧版 `bdd100k_labels_images_val.json` 同样兼容）；**本地和 WSL 无需处理数据集，下载、转换与验证全部在 GitHub Actions 的 `BDD100K Pipeline` / `SigLIP BDD100K Smoke` 工作流中完成**。
+BDD100K 适配器兼容官方与 Hugging Face 镜像格式：Detection 2020 `det_val.json`、旧版 `bdd100k_labels_images_val.json`、逐图像 label JSON（`frames[0].objects`）以及 Hugging Face `dronefreak/BDD100K` 的 shard `metadata.jsonl`（字段 `file_name` + `weather`/`scene`/`timeofday` + `objects`）。由于官方 ETH 域名 `dl.cv.ethz.ch` 不可解析、旧 S3 桶已下线，工作流统一从 Hugging Face 的 BDD100K 镜像（非官方再分发，遵循 BDD100K 数据许可）读取真实 val 标签/图像；**本地和 WSL 无需处理数据集，下载、转换与验证全部在 GitHub Actions 的 `BDD100K Pipeline` / `SigLIP BDD100K Smoke` 工作流中完成**。
 
 字段映射：
 
 | BDD100K | ScenarioRecord |
 | --- | --- |
-| `name` | `clip_id = Path(name).stem`，`image_uri = bdd100k/images/10k/<split>/<name>` |
-| `attributes.weather`（clear/rainy/snowy/foggy/overcast/partly cloudy） | `weather`（sunny/rainy/snowy/foggy/overcast/partly_cloudy） |
-| `attributes.scene`（city street/highway/residential/parking lot/gas stations/tunnel） | `road_type`（urban/highway/residential/parking/gas_station/tunnel） |
-| `attributes.timeofday`（daytime/night/dawn/dusk） | `time_of_day`（day/dusk/night；`dawn/dusk` 映射为 `dusk`） |
-| `labels[].category`（Det 2020: pedestrian/rider/car/truck/bus/train/motorcycle/bicycle/traffic light/traffic sign；旧版 person/motor/bike 也兼容） | `tags`（pedestrian/car/truck/bus/train/motorcycle/bicycle/cyclist/traffic_light/traffic_sign；红灯/黄灯追加 `red_light`/`yellow_light`） |
-| `labels[].category` + 属性 | 合成中文 `caption`，如“雨天城市道路夜晚，画面中有小汽车、行人、交通灯” |
-| `timestamp` | `frame_ts` |
+| `name` / `file_name` | `clip_id = Path(name).stem`，`image_uri = <image_dir>/<name>` |
+| `attributes.weather` 或顶层 `weather`（clear/rainy/snowy/foggy/overcast/partly cloudy） | `weather`（sunny/rainy/snowy/foggy/overcast/partly_cloudy） |
+| `attributes.scene` 或顶层 `scene`（city street/highway/residential/parking lot/gas stations/tunnel） | `road_type`（urban/highway/residential/parking/gas_station/tunnel） |
+| `attributes.timeofday` 或顶层 `timeofday`（daytime/night/dawn/dusk） | `time_of_day`（day/dusk/night；`dawn/dusk` 映射为 `dusk`） |
+| `labels[].category` / `objects[].category`（10 类：person/rider/car/truck/bus/train/motor/bike/traffic light/traffic sign；兼容 Det 2020 的 pedestrian/motorcycle/bicycle；`lane/*`、`area/*` 等非检测类别忽略） | `tags`（pedestrian/car/truck/bus/train/motorcycle/bicycle/cyclist/traffic_light/traffic_sign；红灯/黄灯追加 `red_light`/`yellow_light`） |
+| `timestamp`（缺失时为 0） | `frame_ts` |
 | — | `risk_score`：启发式优先级（弱势道路使用者 +0.25、雨雪雾 +0.15、夜间 +0.15、大车 +0.10、红/黄灯 +0.10、隧道/高速 +0.05、基础 0.15，上限 1.0），仅用于 Corner Case 排序，不是真实风险标注 |
 
-命令行转换（在 Actions 中执行；也可手工对下载后的 label JSON 运行）：
+命令行转换（在 Actions 中执行；也可手工对下载后的 label 文件运行）：
 
 ```bash
 poetry run ad-milvus convert-bdd100k \
-  --labels bdd_data/bdd100k/labels/bdd100k_labels_images_val.json \
+  --labels bdd_data/labels/val/metadata.jsonl \
   --split val \
   --image-dir bdd100k/images/10k/val \
   --output bdd_data/bdd100k_val_scenarios.jsonl
 ```
 
-`BDD100K Pipeline` 使用 `HashingEmbedder` 仅下载标签（不下载图片），全量转换 val 标签并在内存后端检索/挖掘；`SigLIP BDD100K Smoke` 下载 val 图像（`100k_images_val.zip`）并抽取 48 帧跑真实 SigLIP 2 图像向量 + 中文查询检索。`image_uri` 按实际解压出的 `<IMG_DIR>/<name>` 写入清单。
+`BDD100K Pipeline` 仅下载 Hugging Face 镜像的 val shard 0 `metadata.jsonl` 标签（约数千帧，不下载图片），用 `HashingEmbedder` 全量转换并在内存后端检索/挖掘；`SigLIP BDD100K Smoke` 下载同一 metadata 的 48 帧及对应 JPG 原图到 `bdd_data/images_val/`，转换后用真实 SigLIP 2 图像向量 + 中文查询跑检索。`image_uri` 按实际图片目录写入清单。
 
 ## 接入真实 Milvus 集群
 
@@ -175,8 +174,8 @@ class Embedder(Protocol):
 
 - 打包遵循 Python 官方 `pyproject.toml`（PEP 621 `[project]` 元数据）与 Poetry 官方构建后端 `poetry-core`，`poetry build` 产出 `dist/*.tar.gz` 与 `dist/*.whl`。
 - GitHub Actions（`.github/workflows/ci.yml`）：安装 Poetry → `poetry install` → `poetry build` → `pytest`（不连接 Milvus 服务）→ 安装构建出的 wheel 并执行 `ad-milvus` 冒烟命令 → 上传 `dist` 构建产物。
-- BDD100K Actions（`.github/workflows/bdd100k.yml`）：下载 ETH 官方 Detection 2020 标签 → `convert-bdd100k` 全量转换 val → 内存后端检索与 Corner Case 挖掘 → 上传 JSONL、检索结果与 reflow 清单 artifact。
-- SigLIP Actions（`.github/workflows/siglip.yml`）：安装 CPU PyTorch/transformers → 验证 SigLIP 2 模型加载与文本向量 → 下载标签与 `100k_images_val.zip` → 转换 48 帧并用 `AD_EMBEDDER=siglip` 跑中文查询检索 → 上传结果 artifact。
+- BDD100K Actions（`.github/workflows/bdd100k.yml`）：从 Hugging Face BDD100K 镜像下载 val shard 0 的 `metadata.jsonl` → `convert-bdd100k` 转换 → 内存后端检索与 Corner Case 挖掘 → 上传 JSONL、检索结果与 reflow 清单 artifact。
+- SigLIP Actions（`.github/workflows/siglip.yml`）：安装 CPU PyTorch/transformers → 跑单测 → 验证 SigLIP 2 模型加载与文本向量 → 下载 48 帧 BDD100K val 图像与 metadata → 转换并用 `AD_EMBEDDER=siglip` 跑中文查询检索 → 上传结果 artifact。
 
 ## 测试说明
 

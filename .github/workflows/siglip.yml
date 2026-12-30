@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "src/ad_milvus/embedder.py"
+      - "src/ad_milvus/bdd100k.py"
       - "src/ad_milvus/config.py"
       - "src/ad_milvus/cli.py"
       - "src/ad_milvus/models.py"
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "src/ad_milvus/embedder.py"
+      - "src/ad_milvus/bdd100k.py"
       - "src/ad_milvus/config.py"
       - "src/ad_milvus/cli.py"
       - "src/ad_milvus/models.py"
@@ -29,9 +31,7 @@ jobs:
   siglip-bdd100k:
     runs-on: ubuntu-latest
     env:
-      AD_EMBEDDER: siglip
       AD_SIGLIP_MODEL: google/siglip2-base-patch16-224
-      AD_MILVUS_DIM: "768"
       HF_HOME: ${{ github.workspace }}/.cache/huggingface
       HF_HUB_DISABLE_TELEMETRY: "1"
       PYTHONUNBUFFERED: "1"
@@ -63,41 +63,56 @@ jobs:
         run: |
           poetry run python -c "from ad_milvus import SiglipEmbedder; e=SiglipEmbedder(); v=e.encode_text('雨夜城市道路行人'); print('dim=', len(v), 'norm2=', round(sum(x*x for x in v), 6))"
 
-      - name: Download BDD100K val labels and val images (official ETH mirror)
+      - name: Download 48 BDD100K val frames with labels from Hugging Face
         run: |
-          mkdir -p bdd_data
+          mkdir -p bdd_data/hf_val bdd_data/images_val
           curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/bdd100k_det_20_labels_trainval.zip \
-            "https://dl.cv.ethz.ch/bdd100k/data/bdd100k_det_20_labels_trainval.zip"
-          unzip -q bdd_data/bdd100k_det_20_labels_trainval.zip -d bdd_data/labels
-          VAL_JSON=$(find bdd_data/labels -name 'det_val.json' -print -quit)
-          test -n "$VAL_JSON"
-          curl -fL --retry 3 --retry-delay 5 \
-            -o bdd_data/100k_images_val.zip \
-            "https://dl.cv.ethz.ch/bdd100k/data/100k_images_val.zip"
-          unzip -q bdd_data/100k_images_val.zip -d bdd_data/images
-          IMG_DIR=$(dirname "$(find bdd_data/images -name '*.jpg' -print -quit)")
-          test -n "$IMG_DIR"
-          echo "VAL_JSON=$VAL_JSON" >> "$GITHUB_ENV"
-          echo "IMG_DIR=$IMG_DIR" >> "$GITHUB_ENV"
-          echo "det_val=$VAL_JSON"
-          echo "img_dir=$IMG_DIR"
-          find bdd_data/images -name '*.jpg' | wc -l
+            -o bdd_data/hf_val/metadata.jsonl \
+            "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/metadata.jsonl"
+          poetry run python - <<'PY'
+          import json
+          import subprocess
+          import urllib.parse
+
+          rows = []
+          with open("bdd_data/hf_val/metadata.jsonl", encoding="utf-8") as handle:
+              for line in handle:
+                  if line.strip():
+                      rows.append(json.loads(line))
+                  if len(rows) >= 48:
+                      break
+          base = "https://huggingface.co/datasets/dronefreak/BDD100K/resolve/main/data/images_100k/100k/val/shard_000/"
+          for row in rows:
+              name = row["file_name"]
+              url = base + urllib.parse.quote(name)
+              subprocess.run(
+                  ["curl", "-fsSL", "--retry", "3", "--retry-delay", "3",
+                   "-o", f"bdd_data/images_val/{name}", url],
+                  check=True,
+              )
+          print("downloaded", len(rows), "images")
+          print("first", rows[0]["file_name"], rows[0].get("weather"), rows[0].get("scene"), rows[0].get("timeofday"))
+          PY
+          find bdd_data/images_val -name '*.jpg' | wc -l
 
       - name: Convert 48 BDD100K val frames for SigLIP smoke
         run: |
           poetry run ad-milvus convert-bdd100k \
-            --labels "$VAL_JSON" \
+            --labels bdd_data/hf_val/metadata.jsonl \
             --split val \
-            --image-dir "$IMG_DIR" \
+            --image-dir bdd_data/images_val \
             --limit 48 \
             --output bdd_data/bdd100k_val_siglip_48.jsonl
           wc -l bdd_data/bdd100k_val_siglip_48.jsonl
+          head -n 2 bdd_data/bdd100k_val_siglip_48.jsonl
 
       - name: SigLIP retrieval over BDD100K val frames
+        env:
+          AD_EMBEDDER: siglip
+          AD_MILVUS_DIM: "768"
         run: |
           poetry run ad-milvus search \
-            --query "雨夜城市道路行人" \
+            --query "城市道路车辆" \
             --data bdd_data/bdd100k_val_siglip_48.jsonl \
             --top-k 5 \
             --json-output bdd_data/siglip_search_result.json \

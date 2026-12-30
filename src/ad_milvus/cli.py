@@ -54,9 +54,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     convert = subparsers.add_parser(
         "convert-bdd100k",
-        help="convert BDD100K label JSON into the canonical ScenarioRecord JSONL manifest",
+        help="convert BDD100K label JSON/JSONL/directory into the canonical ScenarioRecord JSONL manifest",
     )
-    convert.add_argument("--labels", required=True, help="path to bdd100k_labels_images_*.json")
+    convert.add_argument(
+        "--labels",
+        required=True,
+        help="path to BDD100K label JSON array, per-image JSON/dir, or HF metadata.jsonl",
+    )
     convert.add_argument("--output", required=True, help="output JSONL manifest path")
     convert.add_argument("--split", choices=["train", "val", "test"], default="val")
     convert.add_argument(

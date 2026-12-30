@@ -187,6 +187,77 @@ def test_convert_bdd100k_writes_canonical_jsonl(tmp_path: Path) -> None:
     assert len(limited.read_text(encoding="utf-8").splitlines()) == 1
 
 
+def test_entry_to_record_accepts_hf_metadata_row_and_ignores_polygons() -> None:
+    row = {
+        "file_name": "hf-val-frame.jpg",
+        "weather": "rainy",
+        "scene": "city street",
+        "timeofday": "night",
+        "objects": [
+            {"category": "traffic light", "box2d": [1, 2, 3, 4], "traffic_light_color": "red"},
+            {"category": "car", "box2d": [5, 6, 7, 8]},
+            {"category": "lane/divider_white_u", "box2d": [0, 0, 0, 0]},
+            {"category": "area/drivable", "box2d": [0, 0, 0, 0]},
+        ],
+    }
+    record = entry_to_record(row, image_dir="images/val")
+    assert record.clip_id == "hf-val-frame"
+    assert record.image_uri == "images/val/hf-val-frame.jpg"
+    assert record.weather == "rainy"
+    assert record.road_type == "urban"
+    assert record.time_of_day == "night"
+    assert record.tags == ("car", "red_light", "traffic_light")
+    assert "lane" not in record.tags
+    assert "area" not in record.tags
+
+
+def test_load_bdd100k_labels_supports_jsonl_and_per_image_json(tmp_path: Path) -> None:
+    jsonl_path = tmp_path / "metadata.jsonl"
+    row = {
+        "file_name": "frame-a.jpg",
+        "weather": "clear",
+        "scene": "highway",
+        "timeofday": "daytime",
+        "objects": [{"category": "car", "box2d": [0, 0, 10, 10]}],
+    }
+    jsonl_path.write_text(
+        json.dumps(row, ensure_ascii=False) + "\n\n", encoding="utf-8"
+    )
+    assert load_bdd100k_labels(jsonl_path) == [row]
+
+    per_image = tmp_path / "frame-a.json"
+    per_image.write_text(
+        json.dumps(
+            {
+                "name": "frame-a.jpg",
+                "attributes": {"weather": "clear", "scene": "highway", "timeofday": "daytime"},
+                "frames": [
+                    {
+                        "timestamp": 10000,
+                        "objects": [
+                            {"category": "car", "attributes": {}},
+                            {"category": "lane/divider_white_u", "attributes": {}},
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    entries = load_bdd100k_labels(per_image)
+    assert len(entries) == 1
+    record = entry_to_record(entries[0])
+    assert record.clip_id == "frame-a"
+    assert record.frame_ts == 10000
+    assert record.tags == ("car",)
+
+    dir_path = tmp_path / "labels_dir"
+    dir_path.mkdir()
+    (dir_path / "frame-a.json").write_text(per_image.read_text(encoding="utf-8"), encoding="utf-8")
+    assert len(load_bdd100k_labels(dir_path)) == 1
+
+
 def test_convert_bdd100k_validation(tmp_path: Path) -> None:
     labels_path = tmp_path / "labels.json"
     labels_path.write_text(json.dumps({"not": "a list"}), encoding="utf-8")

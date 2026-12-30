@@ -1,10 +1,15 @@
-"""BDD100K label adapter: convert official label JSON into ScenarioRecord JSONL.
+"""BDD100K label adapter: convert official / HF label files into ScenarioRecord JSONL.
 
-The adapter only needs ``bdd100k_labels_release.zip`` (the official label release
-from the BDD100K download page).  Image bytes are not read here because the
-offline ``HashingEmbedder`` encodes scene metadata and captions; the emitted
-``image_uri`` follows the official ``bdd100k/images/10k/<split>/<name>`` layout
-so real image encoders (CLIP etc.) can be plugged in later without re-importing.
+Accepted inputs:
+- legacy ``bdd100k_labels_images_*.json`` (JSON array of frame entries)
+- Detection 2020 ``det_val.json`` (JSON array with ``labels``)
+- per-image label JSON (``frames[0].objects`` / ``attributes``) or a directory of them
+- Hugging Face ``dronefreak/BDD100K`` shard ``metadata.jsonl`` rows
+  (``file_name`` + top-level weather/scene/timeofday + ``objects``)
+
+Image bytes are not read here: the offline ``HashingEmbedder`` encodes scene
+metadata and captions, while ``SiglipEmbedder`` resolves ``image_uri`` against
+the local image directory downloaded by the workflow.
 """
 
 from __future__ import annotations
@@ -128,14 +133,7 @@ def _category_tag(category: str) -> str | None:
     key = category.strip().lower()
     if not key:
         return None
-    if key in CATEGORY_TO_TAG:
-        return CATEGORY_TO_TAG[key]
-    slug = _slug(key)
-    if slug == "unknown":
-        return None
-    if not slug[0].isalpha():
-        slug = f"obj_{slug}"
-    return slug
+    return CATEGORY_TO_TAG.get(key)
 
 
 def estimate_risk(
@@ -194,33 +192,96 @@ def _build_caption(
     return f"{prefix}，画面中未标注目标"
 
 
+def get_image_name(entry: Mapping[str, Any]) -> str | None:
+    raw = entry.get("name") or entry.get("file_name")
+    if not raw and isinstance(entry.get("image"), Mapping):
+        raw = entry["image"].get("path")
+    text = str(raw or "").strip()
+    return text or None
+
+
+def _normalize_raw_labels(raw_objects: Any) -> list[Mapping[str, Any]]:
+    """Normalize labels/objects into a list of mapping objects.
+
+    Supports:
+    - list of dicts (legacy ``labels`` / det_20 / HF metadata ``objects``)
+    - dict with parallel columns (e.g. ``{"category": [...], "box2d": [...]}``)
+    """
+
+    if isinstance(raw_objects, list):
+        return [item for item in raw_objects if isinstance(item, Mapping)]
+    if isinstance(raw_objects, Mapping):
+        columns = {
+            key: value
+            for key, value in raw_objects.items()
+            if isinstance(value, list)
+        }
+        if not columns:
+            return []
+        length = max(len(values) for values in columns.values())
+        rows: list[Mapping[str, Any]] = []
+        for index in range(length):
+            row: dict[str, Any] = {}
+            for key, values in columns.items():
+                if index < len(values):
+                    row[key] = values[index]
+            rows.append(row)
+        return rows
+    return []
+
+
+def _extract_attributes(entry: Mapping[str, Any]) -> Mapping[str, Any]:
+    attributes = entry.get("attributes")
+    if isinstance(attributes, Mapping) and attributes:
+        return attributes
+    return entry
+
+
+def _extract_traffic_light_color(label: Mapping[str, Any]) -> str:
+    nested = label.get("attributes")
+    if isinstance(nested, Mapping):
+        color = nested.get("trafficLightColor") or nested.get("traffic_light_color")
+        if color:
+            return str(color).strip().lower()
+    for key in ("trafficLightColor", "traffic_light_color", "color"):
+        if label.get(key):
+            return str(label[key]).strip().lower()
+    return ""
+
+
 def entry_to_record(
     entry: Mapping[str, Any],
     image_dir: str = "bdd100k/images/10k/val",
 ) -> ScenarioRecord:
     """Map one BDD100K label entry to the canonical ScenarioRecord model."""
 
-    name = str(entry.get("name", "")).strip()
+    name = get_image_name(entry)
     if not name:
         raise ValueError("BDD100K entry is missing 'name'")
 
-    attributes = entry.get("attributes") or {}
-    if not isinstance(attributes, Mapping):
-        attributes = {}
-
+    attributes = _extract_attributes(entry)
     weather = _normalize_enum(attributes.get("weather"), WEATHER_MAP)
     road_type = _normalize_enum(attributes.get("scene"), SCENE_MAP)
     time_of_day = _normalize_enum(attributes.get("timeofday"), TIME_MAP)
 
-    raw_labels = entry.get("labels") or []
-    if not isinstance(raw_labels, list):
-        raw_labels = []
+    raw_labels: Any = entry.get("labels")
+    if raw_labels is None:
+        raw_labels = entry.get("objects")
+    if raw_labels is None and isinstance(entry.get("frames"), list):
+        first_frame = entry["frames"][0] if entry["frames"] else {}
+        if isinstance(first_frame, Mapping):
+            raw_labels = first_frame.get("objects")
+            if not attributes and isinstance(first_frame.get("attributes"), Mapping):
+                frame_attributes = first_frame["attributes"]
+                weather = _normalize_enum(frame_attributes.get("weather"), WEATHER_MAP)
+                road_type = _normalize_enum(frame_attributes.get("scene"), SCENE_MAP)
+                time_of_day = _normalize_enum(
+                    frame_attributes.get("timeofday"), TIME_MAP
+                )
 
     counts: Counter[str] = Counter()
     tag_values: list[str] = []
-    for label in raw_labels:
-        if not isinstance(label, Mapping):
-            continue
+    for label in _normalize_raw_labels(raw_labels):
         category = str(label.get("category", ""))
         tag = _category_tag(category)
         if tag is None:
@@ -228,17 +289,19 @@ def entry_to_record(
         counts[tag] += 1
         tag_values.append(tag)
         if tag == "traffic_light":
-            label_attributes = label.get("attributes") or {}
-            if isinstance(label_attributes, Mapping):
-                color = str(label_attributes.get("trafficLightColor", "")).strip().lower()
-                if color in {"red", "yellow"}:
-                    tag_values.append(f"{color}_light")
+            color = _extract_traffic_light_color(label)
+            if color in {"red", "yellow"}:
+                tag_values.append(f"{color}_light")
 
     tags = tuple(sorted(set(tag_values)))
     caption = _build_caption(weather, road_type, time_of_day, counts)
     risk_score = estimate_risk(weather, road_type, time_of_day, tags)
 
     raw_timestamp = entry.get("timestamp", 0)
+    if raw_timestamp in (None, "") and isinstance(entry.get("frames"), list):
+        first_frame = entry["frames"][0] if entry["frames"] else {}
+        if isinstance(first_frame, Mapping):
+            raw_timestamp = first_frame.get("timestamp", 0)
     try:
         frame_ts = max(int(raw_timestamp), 0) if raw_timestamp not in (None, "") else 0
     except (TypeError, ValueError) as exc:
@@ -259,13 +322,58 @@ def entry_to_record(
     )
 
 
+def _normalize_entry(payload: Any) -> list[Mapping[str, Any]]:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, Mapping):
+        if isinstance(payload.get("frames"), list):
+            # Per-image / per-clip label file: keep the first frame as one entry.
+            frames = payload["frames"]
+            first = frames[0] if frames else {}
+            if not isinstance(first, Mapping):
+                first = {}
+            return [
+                {
+                    "name": payload.get("name") or payload.get("file_name"),
+                    "timestamp": first.get("timestamp", payload.get("timestamp", 0)),
+                    "attributes": payload.get("attributes", {}),
+                    "labels": first.get("objects") or first.get("labels") or [],
+                }
+            ]
+        if payload.get("file_name") or payload.get("name") or payload.get("objects"):
+            return [payload]
+    raise ValueError("expected a JSON array of label entries")
+
+
 def load_bdd100k_labels(path: str | Path) -> list[Mapping[str, Any]]:
     labels_path = Path(path)
+    if labels_path.is_dir():
+        entries: list[Mapping[str, Any]] = []
+        for child in sorted(labels_path.glob("*.json")):
+            entries.extend(load_bdd100k_labels(child))
+        return entries
+    if labels_path.suffix.lower() == ".jsonl":
+        entries = []
+        with labels_path.open("r", encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                text = line.strip()
+                if not text:
+                    continue
+                item = json.loads(text)
+                if not isinstance(item, Mapping):
+                    raise ValueError(
+                        f"{labels_path}: line {line_number} must be a JSON object"
+                    )
+                entries.append(item)
+        return entries
     with labels_path.open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
-    if not isinstance(payload, list):
-        raise ValueError(f"{labels_path}: expected a JSON array of label entries")
-    return payload
+    try:
+        return _normalize_entry(payload)
+    except ValueError as exc:
+        raise ValueError(
+            f"{labels_path}: expected BDD100K label entries (JSON array, label object, or JSONL)"
+        ) from exc
 
 
 def convert_bdd100k(
