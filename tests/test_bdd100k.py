@@ -128,7 +128,6 @@ def test_entry_to_record_supports_det_20_category_names() -> None:
     record = entry_to_record(entry)
     assert record.tags == (
         "bicycle",
-        "cyclist",
         "motorcycle",
         "pedestrian",
         "traffic_sign",

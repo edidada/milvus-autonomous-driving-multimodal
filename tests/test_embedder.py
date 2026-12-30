@@ -81,7 +81,7 @@ def test_siglip_embedder_resolves_local_image_path(tmp_path) -> None:
         image_uri="bdd100k/images/10k/val/frame.jpg",
         caption="test",
     )
-    embedder = SiglipEmbedder(image_root=tmp_path)
+    embedder = SiglipEmbedder(image_root=image_dir)
     assert embedder.resolve_image_path(record) == image
     with pytest.raises(FileNotFoundError):
         SiglipEmbedder().resolve_image_path(record)
