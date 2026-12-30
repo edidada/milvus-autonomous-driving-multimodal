@@ -35,18 +35,21 @@ ScenarioIndexer ──► ScenarioStore ◄─── ScenarioRetriever ◄──
 
 | 模块 | 职责 |
 | --- | --- |
-| `models.py` | `ScenarioRecord` 领域模型、标签规范化与序列化（`\|construction\|puddle\|`）、JSONL 读取、`to_manifest_dict` |
-| `bdd100k.py` | BDD100K 官方 label JSON → `ScenarioRecord` 适配：天气/场景/时段映射、目标类别标签、中文 caption 合成、启发式 risk_score、JSONL 输出 |
-| `embedder.py` | `Embedder` 协议、离线 `HashingEmbedder`（字符 n-gram 特征哈希、L2 归一化）与生产可选 `SiglipEmbedder`（SigLIP 2 图像/文本编码，768 维） |
+| `models.py` | `ScenarioRecord` 领域模型、字段长度/取值校验、标签规范化与序列化（`\|construction\|puddle\|`）、流式 `iter_jsonl`、`to_manifest_dict` |
+| `bdd100k.py` | BDD100K 官方/HF label JSON/JSONL → `ScenarioRecord` 流式适配：天气/场景/时段映射、目标类别标签、中文 caption 合成、启发式 risk_score、流式 JSONL 输出 |
+| `config.py` | 环境变量校验（embedder / 批次 / 重试 / 日志 / 检索模式）、`Settings`、stderr 日志初始化 |
+| `errors.py` | 统一错误层级：`ConfigurationError`、`DataValidationError`、`EmbeddingError`、`StoreError` |
+| `registry.py` | `Registry` 插件注册表，支持别名与受保护覆盖 |
+| `embedder.py` | `Embedder` 协议、可插拔 embedder 注册/工厂、离线 `HashingEmbedder`（批量编码 + L2 归一化）与生产可选 `SiglipEmbedder`（SigLIP 2 懒加载、线程安全、批量图像/文本编码） |
 | `filters.py` | `ScenarioFilter`：结构化约束 → Milvus 表达式、进程内匹配、AND 合并 |
 | `query.py` | 中文查询词表解析：天气 / 时段 / 道路类型 / 事件标签 |
-| `store.py` | `ScenarioStore` 协议、`EmbeddedScenario`、`SearchHit` |
-| `memory_store.py` | 内存存储，本地 Demo 与单测使用，不依赖 Milvus |
-| `milvus_store.py` | Milvus Collection Schema、HNSW 索引、upsert/search/hybrid_search/delete/query |
-| `pipeline.py` | `ScenarioIndexer` 写入编排、`ScenarioRetriever` 检索编排 |
+| `store.py` | `ScenarioStore` 协议、`EmbeddedScenario`、`SearchHit`、向量有限性/维度校验 |
+| `memory_store.py` | 线程安全内存存储，批量原子写入与维度一致性约束，本地 Demo 与单测使用 |
+| `milvus_store.py` | Milvus Collection Schema、HNSW 索引、upsert/search/hybrid_search/delete/query、指数退避重试与统一 `StoreError` |
+| `pipeline.py` | `ScenarioIndexer` 流式分批写入编排、`ScenarioRetriever` 检索编排与耗时日志 |
 | `mining.py` | Corner Case 稀有度评分与 reflow JSONL 导出 |
 | `auto_label.py` | 近邻加权投票伪标签 |
-| `cli.py` | `ad-milvus` 命令行（`version` / `search` / `mine` / `ingest`） |
+| `cli.py` | `ad-milvus` 命令行（`version` / `search` / `mine` / `ingest` / `convert-bdd100k`） |
 
 ### Milvus Collection Schema
 
@@ -144,7 +147,27 @@ poetry run ad-milvus search --query "雨夜隧道口的施工区" --top-k 5
 poetry run ad-milvus mine --top-n 20 --output reflow.jsonl
 ```
 
-环境变量：`AD_MILVUS_URI`、`AD_MILVUS_TOKEN`、`AD_MILVUS_COLLECTION`、`AD_MILVUS_DIM`、`AD_MILVUS_TOP_K`、`AD_EMBEDDER`（`hashing` 默认 / `siglip`）、`AD_SIGLIP_MODEL`（默认 `google/siglip2-base-patch16-224`）、`AD_IMAGE_ROOT`（可选图片根目录）。
+环境变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `AD_MILVUS_URI` / `AD_MILVUS_TOKEN` / `AD_MILVUS_COLLECTION` | `http://localhost:19530` / 空 / `ad_scenarios` | Milvus 连接与集合 |
+| `AD_MILVUS_DIM` | hashing=64，siglip=768 | 向量维度，必须与 embedder 输出一致 |
+| `AD_MILVUS_TOP_K` | `5` | 默认返回条数 |
+| `AD_EMBEDDER` | `hashing` | 注册表中的 embedder 名称（内置 `hashing`、`siglip`；支持插件注册） |
+| `AD_EMBEDDER_MODEL` / `AD_SIGLIP_MODEL` | 空 / `google/siglip2-base-patch16-224` | 模型覆盖：`AD_EMBEDDER_MODEL` 优先，兼容旧 `AD_SIGLIP_MODEL` |
+| `AD_IMAGE_ROOT` | 空 | 本地图片根目录，供 `SiglipEmbedder` 解析相对路径 |
+| `AD_SEARCH_MODE` | `hybrid` | `hybrid` / `text` / `image` |
+| `AD_INGEST_BATCH_SIZE` | `16` | 流式入库每批记录数（压测/低内存可调小） |
+| `AD_MILVUS_MAX_RETRIES` / `AD_MILVUS_RETRY_BACKOFF_SECONDS` | `2` / `0.5` | Milvus 瞬时失败指数退避重试 |
+| `AD_LOG_LEVEL` | `INFO` | stderr 日志级别，不污染 CLI JSON 输出 |
+
+### 扩展 embedder / 工业级改造说明
+
+- **插件化编码器**：`register_embedder(name, factory, default_dim=..., aliases=...)` 注册工厂后，`AD_EMBEDDER=<name>` 即可通过 `create_embedder` 注入 CLI 与流水线，无需修改 `cli.py`；工厂接收 `dim`、`model_name`、`image_root` 关键字参数。`SiglipEmbedder` 默认按 16 张/批做批量图像与文本编码，避免逐帧调用模型。
+- **流式入库**：`ScenarioRecord.iter_jsonl` 与 `ScenarioIndexer.index` 按 `batch_size` 懒加载并编码一批、写一批，不会把全量清单和全量向量同时留在内存；`convert-bdd100k` 对 JSONL/目录同样流式转换。
+- **失败隔离**：模型/存储/配置错误分别映射为 `EmbeddingError` / `StoreError` / `ConfigurationError`，CLI 统一输出 `error: ...` 并返回退出码 2；Milvus 客户端瞬时异常自动指数退避重试。
+- **可观测性**：入库批次与检索耗时写入 stderr 结构化日志，stdout 保持纯 JSON，便于管道与业务验收读取。
 
 ### 使用 SigLIP 2 编码器
 
@@ -192,6 +215,7 @@ class Embedder(Protocol):
 | `test_milvus_store.py` | 使用 Fake `MilvusClient` 验证 Schema、HNSW 索引、过滤表达式、双路混合检索、扫描/计数 |
 | `test_cli.py` | `ad-milvus` 命令与配置加载 |
 | `test_bdd100k.py` | BDD100K label 字段映射、中文 caption、risk 启发式、JSONL 转换与内存检索 |
+| `test_industrial.py` | embedder 注册/别名/覆盖保护、流式分批入库、无批量能力 embedder 回退、新增配置校验、Milvus 重试与失败收敛 |
 
 ## 目录结构
 
@@ -214,6 +238,7 @@ class Embedder(Protocol):
 │   ├── cli.py
 │   ├── config.py
 │   ├── embedder.py
+│   ├── errors.py
 │   ├── filters.py
 │   ├── memory_store.py
 │   ├── milvus_store.py
@@ -221,7 +246,9 @@ class Embedder(Protocol):
 │   ├── models.py
 │   ├── pipeline.py
 │   ├── query.py
+│   ├── registry.py
 │   └── store.py
 └── tests/
     ├── test_bdd100k.py
+    ├── test_industrial.py
 ```

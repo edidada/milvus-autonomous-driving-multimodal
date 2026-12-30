@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Sequence
 
 from . import __version__
 from .bdd100k import convert_bdd100k
-from .config import Settings
-from .embedder import HashingEmbedder, SiglipEmbedder
+from .config import Settings, configure_logging
+from .embedder import create_embedder
+from .errors import AdMilvusError
 from .memory_store import InMemoryScenarioStore
 from .milvus_store import MilvusScenarioStore, MilvusStoreConfig
 from .mining import CornerCaseMiner
 from .models import ScenarioRecord
 from .pipeline import ScenarioIndexer, ScenarioRetriever
+
+logger = logging.getLogger(__name__)
 
 
 def _add_milvus_options(parser: argparse.ArgumentParser) -> None:
@@ -36,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     search = subparsers.add_parser("search", help="semantic + structured scenario search")
     search.add_argument("--query", required=True, help="natural-language scenario description")
     search.add_argument("--top-k", type=int, default=None)
-    search.add_argument("--mode", choices=["hybrid", "text", "image"], default="hybrid")
+    search.add_argument("--mode", choices=["hybrid", "text", "image"], default=None)
     search.add_argument("--data", default=None, help="JSONL manifest; runs fully in memory without Milvus")
     search.add_argument("--json-output", default=None, help="optional path to write JSON result")
     _add_milvus_options(search)
@@ -50,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     ingest = subparsers.add_parser("ingest", help="encode a JSONL manifest into Milvus")
     ingest.add_argument("--data", required=True, help="JSONL manifest to ingest")
+    ingest.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="override AD_INGEST_BATCH_SIZE for streaming batches",
+    )
     _add_milvus_options(ingest)
 
     convert = subparsers.add_parser(
@@ -78,26 +88,31 @@ def _milvus_config(args: argparse.Namespace, settings: Settings) -> MilvusStoreC
         token=settings.milvus_token,
         collection_name=args.collection or settings.collection_name,
         dim=settings.embedding_dim,
+        max_retries=settings.milvus_max_retries,
+        retry_backoff_seconds=settings.milvus_retry_backoff_seconds,
     )
 
 
 def _build_embedder(settings: Settings):
-    if settings.embedder == "siglip":
-        return SiglipEmbedder(
-            model_name=settings.siglip_model,
-            dim=settings.embedding_dim,
-            image_root=settings.image_root or None,
-        )
-    return HashingEmbedder(settings.embedding_dim)
+    return create_embedder(
+        settings.embedder,
+        dim=settings.embedding_dim,
+        model_name=settings.effective_embedder_model,
+        image_root=settings.image_root or None,
+    )
 
 
 def _build_store(args: argparse.Namespace, settings: Settings):
     embedder = _build_embedder(settings)
     data_path = getattr(args, "data", None)
     if data_path:
-        records = ScenarioRecord.from_jsonl(data_path)
         store = InMemoryScenarioStore()
-        ScenarioIndexer(store, embedder).index(records)
+        indexer = ScenarioIndexer(
+            store,
+            embedder,
+            batch_size=settings.ingest_batch_size,
+        )
+        indexer.index(ScenarioRecord.iter_jsonl(data_path))
         return store, embedder
     return MilvusScenarioStore(_milvus_config(args, settings)), embedder
 
@@ -108,7 +123,7 @@ def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
     result = retriever.search(
         args.query,
         top_k=args.top_k or settings.default_top_k,
-        mode=args.mode,
+        mode=args.mode or settings.search_mode,
     )
     payload = {
         "query": args.query,
@@ -190,14 +205,19 @@ def _cmd_convert_bdd100k(args: argparse.Namespace) -> int:
 
 
 def _cmd_ingest(args: argparse.Namespace, settings: Settings) -> int:
-    records = ScenarioRecord.from_jsonl(args.data)
-    embedder = HashingEmbedder(settings.embedding_dim)
+    embedder = _build_embedder(settings)
+    batch_size = args.batch_size if args.batch_size is not None else settings.ingest_batch_size
+    if batch_size <= 0:
+        raise ValueError("--batch-size must be a positive integer")
     store = MilvusScenarioStore(_milvus_config(args, settings))
-    count = ScenarioIndexer(store, embedder).index(records)
+    indexer = ScenarioIndexer(store, embedder, batch_size=batch_size)
+    count = indexer.index(ScenarioRecord.iter_jsonl(args.data))
     payload = {
         "ingested": count,
         "collection": store.collection_name,
         "uri": store.config.uri,
+        "embedder": settings.embedder,
+        "batch_size": batch_size,
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
@@ -213,6 +233,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "convert-bdd100k":
             return _cmd_convert_bdd100k(args)
         settings = Settings.from_env()
+        configure_logging(settings.log_level)
+        logger.debug("running command=%s embedder=%s", args.command, settings.embedder)
         if args.command == "search":
             return _cmd_search(args, settings)
         if args.command == "mine":
@@ -221,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_ingest(args, settings)
         parser.error(f"unknown command: {args.command}")
         return 2
-    except ValueError as exc:
+    except (AdMilvusError, ValueError, OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

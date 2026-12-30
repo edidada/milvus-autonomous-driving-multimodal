@@ -18,7 +18,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from .models import ScenarioRecord
 
@@ -345,35 +345,45 @@ def _normalize_entry(payload: Any) -> list[Mapping[str, Any]]:
     raise ValueError("expected a JSON array of label entries")
 
 
-def load_bdd100k_labels(path: str | Path) -> list[Mapping[str, Any]]:
+def iter_bdd100k_labels(path: str | Path) -> Iterator[Mapping[str, Any]]:
+    """Stream BDD100K label entries without materializing the full split in RAM."""
+
     labels_path = Path(path)
     if labels_path.is_dir():
-        entries: list[Mapping[str, Any]] = []
         for child in sorted(labels_path.glob("*.json")):
-            entries.extend(load_bdd100k_labels(child))
-        return entries
+            yield from iter_bdd100k_labels(child)
+        return
     if labels_path.suffix.lower() == ".jsonl":
-        entries = []
         with labels_path.open("r", encoding="utf-8") as handle:
             for line_number, line in enumerate(handle, start=1):
                 text = line.strip()
                 if not text:
                     continue
-                item = json.loads(text)
+                try:
+                    item = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"{labels_path}: line {line_number}: invalid JSON: {exc}"
+                    ) from exc
                 if not isinstance(item, Mapping):
                     raise ValueError(
                         f"{labels_path}: line {line_number} must be a JSON object"
                     )
-                entries.append(item)
-        return entries
+                yield item
+        return
     with labels_path.open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
     try:
-        return _normalize_entry(payload)
+        entries = _normalize_entry(payload)
     except ValueError as exc:
         raise ValueError(
             f"{labels_path}: expected BDD100K label entries (JSON array, label object, or JSONL)"
         ) from exc
+    yield from entries
+
+
+def load_bdd100k_labels(path: str | Path) -> list[Mapping[str, Any]]:
+    return list(iter_bdd100k_labels(path))
 
 
 def convert_bdd100k(
@@ -383,19 +393,18 @@ def convert_bdd100k(
     image_dir: str = "bdd100k/images/10k/val",
     limit: int | None = None,
 ) -> int:
-    """Convert a BDD100K labels JSON file into a ScenarioRecord JSONL manifest."""
+    """Convert a BDD100K labels file into a ScenarioRecord JSONL manifest (streaming)."""
 
     if limit is not None and limit <= 0:
         raise ValueError("limit must be a positive integer")
-    entries = load_bdd100k_labels(labels_path)
-    if limit is not None:
-        entries = entries[:limit]
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     with output.open("w", encoding="utf-8") as handle:
-        for index, entry in enumerate(entries, start=1):
+        for index, entry in enumerate(iter_bdd100k_labels(labels_path), start=1):
+            if limit is not None and written >= limit:
+                break
             if not isinstance(entry, Mapping):
                 raise ValueError(f"{labels_path}: entry {index} must be a JSON object")
             try:

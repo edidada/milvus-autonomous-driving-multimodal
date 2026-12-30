@@ -6,11 +6,17 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable, Iterator, Mapping
+
+from .errors import DataValidationError
 
 TAG_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 ATTR_PATTERN = re.compile(r"^[a-z0-9_]+$")
 TAG_DELIMITER = "|"
+MAX_CLIP_ID_LENGTH = 128
+MAX_IMAGE_URI_LENGTH = 512
+MAX_CAPTION_LENGTH = 2048
+MAX_CITY_LENGTH = 64
 
 
 def normalize_tags(tags: Iterable[str]) -> tuple[str, ...]:
@@ -23,7 +29,9 @@ def normalize_tags(tags: Iterable[str]) -> tuple[str, ...]:
         if not tag:
             continue
         if not TAG_PATTERN.match(tag):
-            raise ValueError(f"invalid tag {raw!r}: expected lowercase snake_case")
+            raise DataValidationError(
+                f"invalid tag {raw!r}: expected lowercase snake_case"
+            )
         if tag not in seen:
             seen.add(tag)
             result.append(tag)
@@ -63,17 +71,35 @@ class ScenarioRecord:
 
     def __post_init__(self) -> None:
         if not isinstance(self.clip_id, str) or not self.clip_id.strip():
-            raise ValueError("clip_id must be a non-empty string")
+            raise DataValidationError("clip_id must be a non-empty string")
+        if len(self.clip_id) > MAX_CLIP_ID_LENGTH:
+            raise DataValidationError(
+                f"clip_id length must be <= {MAX_CLIP_ID_LENGTH}"
+            )
         if self.frame_ts < 0:
-            raise ValueError("frame_ts must be >= 0")
+            raise DataValidationError("frame_ts must be >= 0")
         if self.speed_kmh < 0:
-            raise ValueError("speed_kmh must be >= 0")
+            raise DataValidationError("speed_kmh must be >= 0")
         if not 0.0 <= self.risk_score <= 1.0:
-            raise ValueError("risk_score must be within [0, 1]")
+            raise DataValidationError("risk_score must be within [0, 1]")
+        if len(self.image_uri) > MAX_IMAGE_URI_LENGTH:
+            raise DataValidationError(
+                f"image_uri length must be <= {MAX_IMAGE_URI_LENGTH}"
+            )
+        if len(self.caption) > MAX_CAPTION_LENGTH:
+            raise DataValidationError(
+                f"caption length must be <= {MAX_CAPTION_LENGTH}"
+            )
+        if not isinstance(self.city, str) or not self.city.strip():
+            raise DataValidationError("city must be a non-empty string")
+        if len(self.city) > MAX_CITY_LENGTH:
+            raise DataValidationError(f"city length must be <= {MAX_CITY_LENGTH}")
         for name in ("weather", "road_type", "time_of_day"):
             value = getattr(self, name)
             if not ATTR_PATTERN.match(value):
-                raise ValueError(f"invalid {name} {value!r}: expected lowercase identifier")
+                raise DataValidationError(
+                    f"invalid {name} {value!r}: expected lowercase identifier"
+                )
         object.__setattr__(self, "tags", normalize_tags(self.tags))
 
     @property
@@ -128,22 +154,22 @@ class ScenarioRecord:
         """Build a record from a JSONL manifest entry or a Milvus query row."""
 
         if "clip_id" not in data:
-            raise ValueError("missing required field: clip_id")
+            raise DataValidationError("missing required field: clip_id")
         if "frame_ts" not in data:
-            raise ValueError("missing required field: frame_ts")
+            raise DataValidationError("missing required field: frame_ts")
         raw_tags = data.get("tags", ())
         if isinstance(raw_tags, str):
             tags = parse_tag_string(raw_tags)
         elif isinstance(raw_tags, (list, tuple)):
             tags = normalize_tags(str(tag) for tag in raw_tags)
         else:
-            raise ValueError("tags must be a list or a serialized string")
+            raise DataValidationError("tags must be a list or a serialized string")
         try:
             frame_ts = int(data["frame_ts"])  # type: ignore[arg-type]
             speed_kmh = float(data.get("speed_kmh", 0.0))  # type: ignore[arg-type]
             risk_score = float(data.get("risk_score", 0.0))  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"invalid numeric field: {exc}") from exc
+            raise DataValidationError(f"invalid numeric field: {exc}") from exc
         return cls(
             clip_id=str(data["clip_id"]),
             frame_ts=frame_ts,
@@ -159,9 +185,10 @@ class ScenarioRecord:
         )
 
     @classmethod
-    def from_jsonl(cls, path: str | Path) -> list["ScenarioRecord"]:
+    def iter_jsonl(cls, path: str | Path) -> Iterator["ScenarioRecord"]:
+        """Stream records from a JSONL manifest, one validated record at a time."""
+
         manifest_path = Path(path)
-        records: list[ScenarioRecord] = []
         with manifest_path.open("r", encoding="utf-8") as handle:
             for line_number, raw_line in enumerate(handle, start=1):
                 line = raw_line.strip()
@@ -170,8 +197,13 @@ class ScenarioRecord:
                 try:
                     payload = json.loads(line)
                     if not isinstance(payload, Mapping):
-                        raise ValueError("each JSONL line must be an object")
-                    records.append(cls.from_mapping(payload))
+                        raise DataValidationError("each JSONL line must be an object")
+                    yield cls.from_mapping(payload)
                 except (json.JSONDecodeError, ValueError) as exc:
-                    raise ValueError(f"{manifest_path}:{line_number}: {exc}") from exc
-        return records
+                    raise DataValidationError(
+                        f"{manifest_path}:{line_number}: {exc}"
+                    ) from exc
+
+    @classmethod
+    def from_jsonl(cls, path: str | Path) -> list["ScenarioRecord"]:
+        return list(cls.iter_jsonl(path))

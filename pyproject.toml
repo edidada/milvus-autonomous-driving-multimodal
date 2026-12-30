@@ -1,6 +1,6 @@
 [project]
 name = "milvus-autonomous-driving-multimodal"
-version = "0.1.0"
+version = "0.2.0"
 description = "Milvus-powered multimodal scenario retrieval for autonomous driving: corner-case mining, pseudo-labeling and data reflow."
 readme = "README.md"
 requires-python = ">=3.13"
